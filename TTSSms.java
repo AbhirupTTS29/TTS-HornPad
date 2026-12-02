@@ -53,6 +53,9 @@ public final class TTSSms {
     static int inP = -1, inMR = -1, inBP = -1, inRV = -9999, inTB = -1, inLB = -1;
     static int inBC = -1;                         // r158: brake cylinder pressure x10 (HUD "bc="), -1 = not sent
     static boolean inDcc;
+    // TTS base (dec2k): sound sets already powered up in this game session - loading one again (the camera went to
+    // another train and back) or a loco of another train (w=1, already running) skips the start-up sound
+    static final java.util.HashSet<String> warmKuids = new java.util.HashSet<>();
     static final int[] evq = new int[64];
     static int evH, evT;
     static float masterVol = 1f;
@@ -128,6 +131,7 @@ public final class TTSSms {
             float v = inV, f = inF, t = inT, b = inB, cf = inCF, gt = -1f;
             int pp = inP, mr = inMR, bp = inBP, rv = inRV, tb = inTB, lb = inLB, bc = inBC;
             boolean dcc = false;
+            boolean warmIn = false;
             for (int k = 1; k < p.length; k++) {
                 String a = p[k];
                 int q = a.indexOf('=');
@@ -153,6 +157,7 @@ public final class TTSSms {
                 else if (key.equals("tb")) tb = val;
                 else if (key.equals("lb")) lb = val;
                 else if (key.equals("d")) dcc = val != 0;
+                else if (key.equals("w")) warmIn = val != 0;
             }
             boolean first = !inOn || !kuid.equals(inKuid);
             // speed: keep the slope of the game's own clock so the value can glide between updates
@@ -172,6 +177,7 @@ public final class TTSSms {
             inCF = cf;
             inDcc = dcc;
             if (!first) events(pp, mr, bp, rv, tb, lb, t);
+            if (!first && pp > 0 && inP == 0) warmKuids.add(kuid);
             inP = pp;
             inMR = mr;
             inBP = bp;
@@ -188,7 +194,9 @@ public final class TTSSms {
                 // the loco is there and powered (Open Rails: EnginePowerOn), compressor resting (CompressorOff)
                 cancelLater();
                 if (pp != 0) {
-                    post(23);
+                    // already running: the idle loops come straight in, no start-up again (event 1023)
+                    post(warmIn || warmKuids.contains(kuid) ? 1023 : 23);
+                    warmKuids.add(kuid);
                     // r158: a powered electric loco starts with its circuit breaker closed: the idling (blower /
                     // auxiliaries) loop of the .sms (CircuitBreakerClosed 152) runs from the start
                     // TTS base: no CircuitBreakerClosingAuthorizationOn (157) - the WAP7 .sms beeps on it until 158
@@ -1724,9 +1732,13 @@ public final class TTSSms {
         }
 
         void handleEvent(int ev) {
+            // 1023 = EnginePowerOn of a loco that is already running: its loops start, its one-shot start-up does not
+            boolean warm = ev == 1023;
+            int e2 = warm ? 23 : ev;
             for (Stream st : streams)
                 for (Trig t : st.trigs)
-                    if (t.kind == T_DISCRETE && t.event == ev) t.triggered = true;
+                    if (t.kind == T_DISCRETE && t.event == e2 && !(warm && t.cmd != null && t.cmd.type == C_ONESHOT))
+                        t.triggered = true;
         }
 
         /** which camera conditions are met (SoundSource.ConditionsMet) */
