@@ -72,6 +72,10 @@ public final class TTSSms {
     static String coachKuid = "";
     static boolean coachOn;
     static volatile float coachD = -1f;            // metres camera -> the EOG coach (HUD line TTSCSND d=)
+    // TTS base (dec2m): a second loco near the camera (HUD line TTSOSND) - heard too, with its own speed / throttle
+    static volatile Engine[] other = new Engine[0];
+    static String otherKuid = "";
+    static volatile float otherD = -1f, otherV, otherT;
     static volatile boolean gamePaused;          // r157: the game is paused (router "World, Paused" in Trainz.log)
     static volatile boolean nearAC;              // r156: the vehicle nearest to the camera is an AC coach (TTSNEAR)
     static volatile boolean nearSealed;          // TTS base (Dec 2026): AC coach by name too - closed windows (rain)
@@ -97,6 +101,7 @@ public final class TTSSms {
     static void fromLog(String s, File base, TTSHornPad.Watcher w) {
         trackFromLog(s, w);
         coachFromLog(s, w);
+        otherFromLog(s, w);
         nearFromLog(s);
         pauseFromLog(s);
         int i = s.lastIndexOf("TTSSMS: ");
@@ -127,6 +132,7 @@ public final class TTSSms {
         if (p.length < 2) return;
         String kuid = TTSHornPad.Watcher.normKuid(p[0]);
         long now = now();
+        boolean firstNow = false, coldNow = false;
         synchronized (in) {
             float v = inV, f = inF, t = inT, b = inB, cf = inCF, gt = -1f;
             int pp = inP, mr = inMR, bp = inBP, rv = inRV, tb = inTB, lb = inLB, bc = inBC;
@@ -160,6 +166,10 @@ public final class TTSSms {
                 else if (key.equals("w")) warmIn = val != 0;
             }
             boolean first = !inOn || !kuid.equals(inKuid);
+            firstNow = first;
+            // TTS base (dec2m): a loco met with its pantograph down is silent - its Initial_Trigger loops (idle,
+            // blower ...) wait for the power-on (Open Rails plays them at once; he wants a dead loco quiet)
+            coldNow = first && pp == 0 && !warmIn;
             // speed: keep the slope of the game's own clock so the value can glide between updates
             if (!first && gt > 0f && inGameT > 0f && gt > inGameT && gt - inGameT < 2f) {
                 float dt = gt - inGameT;
@@ -208,7 +218,10 @@ public final class TTSSms {
         if (!kuid.equals(loadedKuid)) {
             loadedKuid = kuid;
             final File dir = w == null ? null : w.findDir(kuid);
-            load(dir, kuid);
+            load(dir, kuid, coldNow);
+        } else if (firstNow) {
+            Engine ce = eng;
+            if (ce != null) ce.coldReq = coldNow ? 1 : 0;
         }
         start();
     }
@@ -377,7 +390,7 @@ public final class TTSSms {
 
     // ====================================================================================== start / stop
     static synchronized void start() {
-        if (eng == null && trk.length == 0 && coach.length == 0) return;   // r154: a track sound plays also behind a loco without .sms
+        if (eng == null && trk.length == 0 && coach.length == 0 && other.length == 0) return;   // r154: a track sound plays also behind a loco without .sms
         running = true;
         if (testNs >= 0) return;
         if (th != null && th.isAlive()) {
@@ -541,6 +554,71 @@ public final class TTSSms {
         }
     }
 
+    /**
+     * TTS base (dec2m): "TTSOSND: <enginesound kuid> on=<0|1> d=<m> v=<cm/s> t=<throttle %>" / "TTSOSND: none" - the
+     * loco nearest to the camera that is not the main sound loco.  A running one (on=1) plays as a second engine
+     * (its loops at once, no start-up: event 1023), with its own speed and throttle; off = not heard.
+     */
+    static void otherFromLog(String s, TTSHornPad.Watcher w) {
+        try {
+            int i = s.lastIndexOf("TTSOSND: ");
+            if (i < 0) return;
+            int e = s.indexOf('\n', i);
+            if (e < 0) e = s.length();
+            String line = s.substring(i + 9, e).trim();
+            String[] p = line.split("\\s+");
+            boolean on = false;
+            float d = -1f, v = 0f, t = 0f;
+            for (int q = 1; q < p.length; q++) {
+                int k = p[q].indexOf('=');
+                if (k <= 0) continue;
+                float val;
+                try {
+                    val = Float.parseFloat(p[q].substring(k + 1));
+                } catch (NumberFormatException x) {
+                    continue;
+                }
+                String key = p[q].substring(0, k);
+                if (key.equals("on")) on = val != 0f;
+                else if (key.equals("d")) d = val;
+                else if (key.equals("v")) v = val / 100f;
+                else if (key.equals("t")) t = Math.max(0f, Math.min(1f, val / 100f));
+            }
+            if (line.equals("none") || line.length() == 0 || !on) {
+                if (other.length > 0) TTSHornPad.log("sms other loco: off");
+                other = new Engine[0];
+                otherKuid = "";
+                return;
+            }
+            String k = TTSHornPad.Watcher.normKuid(p[0]);
+            otherD = d;
+            otherV = v;
+            otherT = t;
+            if (!k.equals(otherKuid) || other.length == 0) {
+                otherKuid = k;
+                Engine en = null;
+                File dir = w == null ? null : w.findDir(k);
+                if (dir != null && dir.isDirectory()) en = Engine.open(dir);
+                if (en == null) {
+                    TTSHornPad.log("sms other loco " + k + ": no .sms found");
+                    other = new Engine[0];
+                    return;
+                }
+                en.isOther = true;
+                en.coachEv(1023);                    // already running: the idle loops, no start-up
+                en.coachEv(152);                     // circuit breaker closed (blower / auxiliaries loop)
+                other = new Engine[]{en};
+                TTSHornPad.log("sms other loco " + k + " streams=" + en.streamCount() + " d=" + (int) d);
+                synchronized (in) {
+                    in.notifyAll();
+                }
+                start();
+            }
+        } catch (Throwable t) {
+            TTSHornPad.log("sms other loco: " + t);
+        }
+    }
+
     /** r157: the game's pause (Esc / pause button): every .sms sound stops until "World, Unpaused" */
     static void pauseFromLog(String s) {
         int pi = s.lastIndexOf("message World, Paused");
@@ -613,13 +691,14 @@ public final class TTSSms {
         return running && eng != null;
     }
 
-    static void load(File dir, String kuid) {
+    static void load(File dir, String kuid, boolean cold) {
         Engine e = null;
         try {
             if (dir != null && dir.isDirectory()) e = Engine.open(dir);
         } catch (Throwable t) {
             TTSHornPad.log("sms load: " + t);
         }
+        if (e != null) e.cold = cold;
         eng = e;
         TTSHornPad.log("sms " + kuid + " -> " + dir + (e == null ? " (no .sms)" : " streams=" + e.streamCount()));
     }
@@ -650,9 +729,10 @@ public final class TTSSms {
                     if (r != null) r.reset();
                     for (Engine rt : trk) rt.reset();
                     for (Engine rc : coach) rc.reset();
+                    for (Engine ro : other) ro.reset();
                 }
                 synchronized (in) {
-                    while (!running || paused || gamePaused || (eng == null && trk.length == 0 && coach.length == 0)) {
+                    while (!running || paused || gamePaused || (eng == null && trk.length == 0 && coach.length == 0 && other.length == 0)) {
                         if (track != null) {
                             try {
                                 track.pause();
@@ -667,7 +747,8 @@ public final class TTSSms {
                 Engine e = eng;
                 Engine[] tks = trk;
                 Engine[] cks = coach;
-                if (e == null && tks.length == 0 && cks.length == 0) continue;
+                Engine[] oks = other;
+                if (e == null && tks.length == 0 && cks.length == 0 && oks.length == 0) continue;
                 if (tick <= 0) {
                     long tn = now();
                     int[] evs;
@@ -681,11 +762,16 @@ public final class TTSSms {
                     if (e != null) e.control(tn, evs);
                     for (Engine tk : tks) tk.control(tn, evs);
                     for (Engine ck : cks) ck.control(tn, ck.takeEv());
+                    for (Engine ok : oks) ok.control(tn, ok.takeEv());
                     tick += UPDATE_S;
                 }
                 tick -= (double) CHUNK / RATE;
                 if (e != null) e.render(acc, CHUNK);
                 else Arrays.fill(acc, 0f);
+                for (Engine ok : oks) {                      // TTS base (dec2m): the second loco, on the loco bus
+                    ok.render(acc2, CHUNK);
+                    for (int i = 0; i < CHUNK; i++) acc[i] += acc2[i];
+                }
                 Arrays.fill(bus, 0f);
                 for (Engine tk : tks) {
                     tk.render(acc2, CHUNK);
@@ -958,13 +1044,13 @@ public final class TTSSms {
             boolean dcc;
             int[] evs;
             synchronized (in) {
-                vars.speed = currentSpeed(now);
-                thr = inT;
-                f = inF;
-                dcc = inDcc;
-                vars.v1 = inT * 100f;
-                vars.v3 = inB;
-                vars.curveForce = inCF;
+                vars.speed = isOther ? otherV : currentSpeed(now);
+                thr = isOther ? otherT : inT;
+                f = isOther ? otherT : inF;
+                dcc = !isOther && inDcc;
+                vars.v1 = thr * 100f;
+                vars.v3 = isOther ? 0f : inB;
+                vars.curveForce = isOther ? 0f : inCF;
                 if (share != null) evs = share;
                 else {
                     int n = evH - evT;
@@ -1029,8 +1115,8 @@ public final class TTSSms {
                 d = (float) Math.sqrt(ps * ps + pb * pb);
                 vr = pu * ps / d;
             }
-            if (isCoach) {                                    // TTS base: the EOG coach, not the loco
-                float cd = coachD;
+            if (isCoach || isOther) {                         // TTS base: the EOG coach / the second loco
+                float cd = isOther ? otherD : coachD;
                 d = cd >= 0f ? Math.max(2f, cd) : 30f;
                 vr = 0f;
             }
@@ -1047,7 +1133,7 @@ public final class TTSSms {
             // coach (sealed) much quieter and duller.  An .sms with its own cab / passenger streams keeps them;
             // in an AC coach it is still taken down (also the "ac ext" .sms).
             muffleTo = 0f;
-            if ((isTrack || isCoach) && ci != 0) {
+            if ((isTrack || isCoach || isOther) && ci != 0) {
                 boolean own = false;
                 for (Source s : sources) if (ci == 1 ? s.actCab : s.actPass) own = true;
                 if (!own) vars.cam = 0;
@@ -1069,9 +1155,20 @@ public final class TTSSms {
             dopp += (target - dopp) * (float) Math.min(1.0, dt / 0.12);
             // r158: AC / non-AC sound set of a track sound asset: the one of the coach next to the camera plays
             if (acRole >= 0) roleTo = ((acRole == 1) == nearAC) ? 1f : 0f;
+            // TTS base (dec2m): cold loco - asked from the log thread, or woken by its power-on (pantograph up)
+            int cr = coldReq;
+            if (cr >= 0) {
+                coldReq = -1;
+                setCold(cr == 1);
+            }
+            for (int ev : evs)
+                if (cold && (ev == 23 || ev == 1023 || ev == 45)) setCold(false);
             for (int ev : evs)
                 for (Source s : sources) s.handleEvent(ev);
             for (Source s : sources) s.update(this);
+            if (!isTrack && !isCoach)
+                for (int ev : evs)
+                    if (ev == 24) setCold(true);
             return evs;
         }
 
@@ -1079,6 +1176,26 @@ public final class TTSSms {
 
         boolean isTrack;            // r154: a track sound (bogeys), not the loco
         boolean isCoach;            // TTS base: an EOG coach's sound (coachsound) - its own events only
+        boolean isOther;            // TTS base (dec2m): the second loco near the camera (TTSOSND)
+        boolean cold;               // TTS base (dec2m): no power - Initial_Trigger loops wait for the power-on
+        volatile int coldReq = -1;  // 1 / 0 from the log thread, taken by control()
+
+        /** cold: the loops an Initial_Trigger started are released; warm: they come back by themselves */
+        void setCold(boolean c) {
+            if (c == cold) return;
+            cold = c;
+            if (!c) {
+                // power on: the Initial_Trigger loops start now (Open Rails ran them at load)
+                for (Source so : sources)
+                    for (Stream st : so.streams)
+                        if (st.initial != null && !st.al.isPlaying) initialRun(st, this);
+                return;
+            }
+            for (Source so : sources)
+                for (Stream st : so.streams)
+                    if (st.initial != null && st.lastTriggered == st.initial && st.al.isPlaying)
+                        st.al.queue("", M_REL, false, this);
+        }
         final int[] cEv = new int[16];
         int cEvN;
 
@@ -1764,8 +1881,9 @@ public final class TTSSms {
                     st.al.hardActivate();
                     boolean released = false;
                     for (Trig t : st.trigs) {
-                        if (t.kind == T_INITIAL) initialRun(st, e);
-                        else init(t);
+                        if (t.kind == T_INITIAL) {
+                            if (!e.cold) initialRun(st, e);
+                        } else init(t);
                         tryTrigger(st, t, v, e);
                         released |= t.signaled && t.cmd != null && (t.cmd.type == C_REL || t.cmd.type == C_RELJUMP);
                         if (t.kind == T_DISCRETE) t.signaled = false;
@@ -1970,7 +2088,7 @@ public final class TTSSms {
                     for (Trig t : st.varTrigs) if (t.isBelow) below++;
                     Cmd ic = st.initial.cmd;
                     boolean play = ic != null && (ic.type == C_ONESHOT || ic.type == C_LOOP || ic.type == C_LOOPREL);
-                    if (below == st.varTrigs.size() && play && !(ic.type == C_ONESHOT && st.initial.signaled))
+                    if (below == st.varTrigs.size() && play && !(ic.type == C_ONESHOT && st.initial.signaled) && !e.cold)
                         initialRun(st, e);
                 }
             } else {

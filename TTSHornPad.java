@@ -3098,6 +3098,12 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
                     h.eogUntil = now + 2500;
                     Hud.send(39);
                     break;
+                case 98:      // TTS base (dec2m): EOG generator ON / OFF (set, not toggle)
+                case 99:
+                    h.eogWant = a == 98;
+                    h.eogUntil = now + 2500;
+                    Hud.send(a);
+                    break;
                 case 36:      // r166: headlight off / dim / bright
                 case 37:
                 case 38:
@@ -3630,6 +3636,21 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             }
         }
 
+        /** TTS base (dec2m): a name and OFF / ON chips - a tap sets the state (a second tap on ON keeps it on) */
+        void onOffRow(Canvas c, String name, boolean on, int cmdOff, int cmdOn, float L, float y, float panelW, float rh, float fsSmall) {
+            float lw = panelW * 0.40f;
+            text(c, name, L + 10 * sc, y + (rh - fsSmall) / 2, fsSmall, 0xFFFFFFFF, true, lw);
+            float w = (panelW - lw - 12 * sc) / 2f;
+            for (int i = 0; i < 2; i++) {
+                float x = L + lw + 6 * sc + i * w;
+                boolean sel = (i == 1) == on;
+                box(c, x + 1 * sc, y, w - 2 * sc, rh, sel ? (i == 0 ? 0xF03A2A1A : 0xF0143C28) : 0xF0162440);
+                if (sel) box(c, x + 1 * sc, y, w - 2 * sc, 3 * sc, i == 0 ? 0xFFB0B8C8 : 0xFF38E07B);
+                textC(c, i == 0 ? "OFF" : "ON", x, y, w, rh, fsSmall * 0.9f, sel ? 0xFFFFFFFF : 0xFF8A97AD, true);
+                hit(x, y, x + w, y + rh, i == 0 ? cmdOff : cmdOn);
+            }
+        }
+
         void segRow(Canvas c, int sel, float L, float y, float panelW, float rh, float fsSmall) {
             String[] nm = {"OFF", "DIM", "BRIGHT"};
             float w = (panelW - 12 * sc) / 3f;
@@ -3686,6 +3707,14 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             y += sec;
             segRow(c, h.headMode(), L, y, panelW, rh, fsSmall);
             y += step;
+            // TTS base (dec2m): the EOG switch sits here, under HEADLIGHT, so it never moves when the rows of the
+            // focused vehicle (pantograph / doors / cab) come and go; OFF / ON are set, not toggled (98 / 99)
+            if (h.eogN() > 0) {
+                section(c, "COACH", L, y, panelW, fsSmall);
+                y += sec;
+                onOffRow(c, h.eogN() > 1 ? "EOG gen. (" + h.eogN() + ")" : "EOG generator", h.eog(), 99, 98, L, y, panelW, rh, fsSmall);
+                y += step;
+            }
             int np = h.msN(1);
             if (np > 0) {
                 section(c, "PANTOGRAPH", L, y, panelW, fsSmall);
@@ -3728,12 +3757,6 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
                     toggleRow(c, "Mirrors out", h.ms(5), 35, L, y, panelW, rh, fs, 0);
                     y += step;
                 }
-            }
-            if (h.eogN() > 0) {
-                section(c, "COACH", L, y, panelW, fsSmall);
-                y += sec;
-                toggleRow(c, h.eogN() > 1 ? "EOG generators (" + h.eogN() + ")" : "EOG generator", h.eog(), 39, L, y, panelW, rh, fs, 0);
-                y += step;
             }
             section(c, "MARKERS / FLASHER", L, y, panelW, fsSmall);
             y += sec;
