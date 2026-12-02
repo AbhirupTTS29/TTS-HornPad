@@ -2447,6 +2447,8 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
         int swWant[] = new int[5];
         long msUntil[] = new long[6], hmUntil;
         boolean msWant[] = new boolean[6];
+        boolean hrWant;                       // TTS base: high-rise pantographs LOW / HIGH waiting for the HUD script
+        long hrUntil;
         boolean eogWant;                      // TTS base: EOG generator switch waiting for the HUD script
         long eogUntil;
         int[] exWant = new int[2];            // TTS base: signal exchange front / back 0 off 1 green 2 red
@@ -2623,6 +2625,20 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             boolean gs = f != null && f.length > 1 && (num(f[1], 0) >> i & 1) != 0;
             if (moUntil[i] != 0 && System.currentTimeMillis() < moUntil[i]) return moWant[i];
             moUntil[i] = 0;
+            return gs;
+        }
+
+        /** TTS base: vehicles with high-rise pantographs (TTSMS field 15), HIGH = field 16 is 1 */
+        int hrN() {
+            String[] f = msts;
+            return f != null && f.length > 15 ? num(f[15], 0) : 0;
+        }
+
+        boolean hr() {
+            String[] f = msts;
+            boolean gs = f != null && f.length > 16 && num(f[16], 0) != 0;
+            if (hrUntil != 0 && System.currentTimeMillis() < hrUntil) return hrWant;
+            hrUntil = 0;
             return gs;
         }
 
@@ -3056,6 +3072,11 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
                     Hud.send(a);
                     break;
                 }
+                case 96:      // TTS base: high-rise pantographs LOW / HIGH
+                    h.hrWant = !h.hr();
+                    h.hrUntil = now + 2500;
+                    Hud.send(96);
+                    break;
                 case 39:      // TTS base: EOG generator on / off
                     h.eogWant = !h.eog();
                     h.eogUntil = now + 2500;
@@ -3526,6 +3547,7 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             int rows = 1, secs = 1;                       // headlight off / dim / bright
             int np = h.msN(1);
             if (np > 0) { secs++; rows += np >= 2 ? 2 : 1; }
+            if (np > 0 && h.hrN() > 0) rows++;            // TTS base: high rise LOW / HIGH
             int dl = h.msN(2), dr = h.msN(3);
             if (dl + dr > 0) { secs++; rows += (dl > 0 ? 1 : 0) + (dr > 0 ? 1 : 0); }
             int cab = (h.msN(4) > 0 ? 1 : 0) + (h.msN(5) > 0 ? 1 : 0);
@@ -3659,6 +3681,10 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
                     y += step;
                 } else {
                     toggleRow(c, "Pantograph", h.ms(0), 30, L, y, panelW, rh, fs, 0);
+                    y += step;
+                }
+                if (h.hrN() > 0) {
+                    toggleRow(c, h.hr() ? "High rise (HR): HIGH" : "High rise (HR): LOW", h.hr(), 96, L, y, panelW, rh, fs, 0);
                     y += step;
                 }
             }
