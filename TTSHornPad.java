@@ -2447,6 +2447,8 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
         int swWant[] = new int[5];
         long msUntil[] = new long[6], hmUntil;
         boolean msWant[] = new boolean[6];
+        boolean tailWant;                     // TTS base: tail lamp switch waiting for the HUD script
+        long tailUntil;
         boolean hrWant;                       // TTS base: high-rise pantographs LOW / HIGH waiting for the HUD script
         long hrUntil;
         boolean eogWant;                      // TTS base: EOG generator switch waiting for the HUD script
@@ -2625,6 +2627,15 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             boolean gs = f != null && f.length > 1 && (num(f[1], 0) >> i & 1) != 0;
             if (moUntil[i] != 0 && System.currentTimeMillis() < moUntil[i]) return moWant[i];
             moUntil[i] = 0;
+            return gs;
+        }
+
+        /** TTS base: tail lamp of the last vehicle (TTSHL field 11, on when missing) */
+        boolean tail() {
+            String[] f = lights;
+            boolean gs = f == null || f.length <= 11 || num(f[11], 1) != 0;
+            if (tailUntil != 0 && System.currentTimeMillis() < tailUntil) return tailWant;
+            tailUntil = 0;
             return gs;
         }
 
@@ -3072,6 +3083,11 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
                     Hud.send(a);
                     break;
                 }
+                case 97:      // TTS base: tail lamp on / off
+                    h.tailWant = !h.tail();
+                    h.tailUntil = now + 2500;
+                    Hud.send(97);
+                    break;
                 case 96:      // TTS base: high-rise pantographs LOW / HIGH
                     h.hrWant = !h.hr();
                     h.hrUntil = now + 2500;
@@ -3736,7 +3752,7 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             float bodyH = h.cpPage == 1 ? locoH(h, step, sec, rowH)
                     : h.cpPage == 3 ? othersH(h, step, sec, rowH)
                     : h.cpPage == 2 ? sec + Math.max(1, h.swDist.length) * step + 1.3f * rowH + 4 * sc
-                    : 8 * step + 3 * sec + 1.3f * rowH + 4 * sc + (h.exN() > 0 ? 2 * step + sec : 0);
+                    : 9 * step + 3 * sec + 1.3f * rowH + 4 * sc + (h.exN() > 0 ? 2 * step + sec : 0);
             bodyH += tabH;
             float panelH = h.lightsOn ? rowH + 8 * sc + bodyH : rowH + 8 * sc;
             float top = Hh * 0.22f;
@@ -3810,6 +3826,8 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             toggleRow(c, "Flasher back", h.light(5), 15, L, y, panelW, rh, fs, 0);
             y += step;
             toggleRow(c, "Emergency flasher", h.light(6), 16, L, y, panelW, rh, fs, 0);
+            y += step;
+            toggleRow(c, "Tail lamp (last vehicle)", h.tail(), 97, L, y, panelW, rh, fs, 0);
             y += step;
             if (h.exN() > 0) {
                 section(c, "SIGNAL EXCHANGE", L, y, panelW, fsSmall);
