@@ -1601,12 +1601,24 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             short[] out = new short[chunk * 2];
             float[] acc = new float[chunk * 2];
             int idle = 0;
+            long lastBusy = 0;
+            boolean wasWarm = false;
+            short[] zero = new short[chunk * 2];
             while (true) {
                 try {
                     boolean waited = false;
+                    boolean warm = false;
                     synchronized (lock) {
                         // r120: keep going while delayed sound is still on its way (inBuf not played out)
                         while (!busy() && inN - rpos < 2) {
+                            // TTS base (Dec 2026): the horn came late - every press started a paused output
+                            // (Android needs 100-300 ms to start it again, more while many sounds play).  While
+                            // driving the output keeps running (silence) for 60 s after the last horn
+                            if (track != null && hud.active && !TTSSms.gamePaused
+                                    && System.nanoTime() - lastBusy < 60_000_000_000L) {
+                                warm = true;
+                                break;
+                            }
                             if (track != null && idle > 0) {
                                 try {
                                     track.pause();
@@ -1621,6 +1633,26 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
                             waited = true;
                             lock.wait();
                         }
+                    }
+                    if (warm) {
+                        inN = 0;
+                        rpos = 0;
+                        wasWarm = true;
+                        if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) track.play();
+                        if (track.write(zero, 0, zero.length) < 0) {
+                            try {
+                                track.release();
+                            } catch (Throwable tl) {
+                                // gone
+                            }
+                            track = null;
+                        }
+                        continue;
+                    }
+                    lastBusy = System.nanoTime();
+                    if (wasWarm) {
+                        waited = true;
+                        wasWarm = false;
                     }
                     geom();
                     if (waited) rpos = -travelFrames();         // the sound needs d / c to reach the ear

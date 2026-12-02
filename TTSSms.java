@@ -625,7 +625,13 @@ public final class TTSSms {
         float[] acc = new float[CHUNK];
         float[] acc2 = new float[CHUNK];
         float[] lim = new float[CHUNK];
-        Limiter limiter = new Limiter();
+        float[] bus = new float[CHUNK];
+        float[] lim2 = new float[CHUNK];
+        // TTS base (Dec 2026): the loco (+ horn .sms) and the track / EOG sounds are limited apart - a loud loco
+        // used to pull the whole mix down, so the track sound vanished while many loco sounds played together
+        Limiter limiter = new Limiter(0.40f);
+        Limiter limiter2 = new Limiter(0.28f);
+        long wrote = 0;
         short[] out = new short[CHUNK * 2];
         double tick = 0;
         while (true) {
@@ -672,17 +678,19 @@ public final class TTSSms {
                 tick -= (double) CHUNK / RATE;
                 if (e != null) e.render(acc, CHUNK);
                 else Arrays.fill(acc, 0f);
+                Arrays.fill(bus, 0f);
                 for (Engine tk : tks) {
                     tk.render(acc2, CHUNK);
-                    for (int i = 0; i < CHUNK; i++) acc[i] += acc2[i];
+                    for (int i = 0; i < CHUNK; i++) bus[i] += acc2[i];
                 }
                 for (Engine ck : cks) {
                     ck.render(acc2, CHUNK);
-                    for (int i = 0; i < CHUNK; i++) acc[i] += acc2[i];
+                    for (int i = 0; i < CHUNK; i++) bus[i] += acc2[i];
                 }
                 limiter.run(acc, lim);
+                limiter2.run(bus, lim2);
                 for (int i = 0; i < CHUNK; i++) {
-                    short sv = pcm16(lim[i]);
+                    short sv = pcm16(lim[i] + lim2[i]);
                     out[2 * i] = sv;
                     out[2 * i + 1] = sv;
                 }
@@ -691,8 +699,30 @@ public final class TTSSms {
                     Thread.sleep(200);
                     continue;
                 }
-                if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) track.play();
+                if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                    track.play();
+                    wrote = 0;
+                }
+                // TTS base (Dec 2026): a full 150 ms buffer = every sound (horn .sms too) 150 ms late.  Keep about
+                // 80 ms queued; when Android reports underruns (hot phone, busy CPU) allow up to 150 ms again
+                try {
+                    int under = android.os.Build.VERSION.SDK_INT >= 24 ? track.getUnderrunCount() : 0;
+                    long keep = (under > underSeen ? 150 : 80) * (long) RATE / 1000;
+                    if (under > underSeen) {
+                        underSeen = under;
+                        underAt = System.nanoTime();
+                    } else if (System.nanoTime() - underAt < 20_000_000_000L) keep = 150L * RATE / 1000;
+                    long head = track.getPlaybackHeadPosition() & 0xffffffffL;
+                    int spins = 0;
+                    while (wrote - head > keep && spins++ < 20) {
+                        Thread.sleep(4);
+                        head = track.getPlaybackHeadPosition() & 0xffffffffL;
+                    }
+                } catch (Throwable tw) {
+                    // old Android: plain blocking write
+                }
                 int wr = track.write(out, 0, out.length);
+                if (wr > 0) wrote += wr / 2;
                 if (wr < 0 || track.getState() != AudioTrack.STATE_INITIALIZED) {
                     // r158: the Android audio output went away (screen recorder, a call, Bluetooth / route
                     // change, audio server restart): a dead track takes the samples silently forever - make a new one
@@ -722,7 +752,11 @@ public final class TTSSms {
         }
     }
 
+    static int underSeen;
+    static long underAt;
+
     static AudioTrack newTrack() {
+        underSeen = 0;
         try {
             int min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
             return new AudioTrack(AudioManager.STREAM_MUSIC, RATE, AudioFormat.CHANNEL_OUT_STEREO,
@@ -739,17 +773,26 @@ public final class TTSSms {
      */
     static final class Limiter {
         static final float CEIL = 0.5f;        // r158: -6 dBFS (was -1): this track + the horn pad + the game are summed by Android
+        final float ceil;                      // TTS base (Dec 2026): each sound bus has its own ceiling
         final float[] prev = new float[CHUNK];
+
+        Limiter() {
+            this(CEIL);
+        }
+
+        Limiter(float c) {
+            ceil = c;
+        }
         float needPrev = 1f, g = 1f;
         boolean have;
 
-        static float need(float[] x) {
+        float need(float[] x) {
             float pk = 0f;
             for (float v : x) {
                 float a = v < 0 ? -v : v;
                 if (a > pk) pk = a;
             }
-            return pk > CEIL ? CEIL / pk : 1f;
+            return pk > ceil ? ceil / pk : 1f;
         }
 
         /** takes the newest block, writes the (one block older) limited block into out */
@@ -763,7 +806,7 @@ public final class TTSSms {
                 return;
             }
             float target = Math.min(needPrev, needNow);
-            if (target > g) target = Math.min(target, g * 1.006f);        // ~ +5 dB per second back up
+            if (target > g) target = Math.min(target, g * 1.012f);        // ~ +10 dB per second back up (Dec 2026: was 5)
             float dg = (target - g) / CHUNK;
             float gg = g;
             for (int i = 0; i < CHUNK; i++) {
