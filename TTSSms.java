@@ -64,8 +64,14 @@ public final class TTSSms {
     static String loadedKuid;
     static volatile Engine eng;                  // the loaded sound set (null = nothing)
     static volatile Engine[] trk = new Engine[0]; // r139: the track sounds (.sms of the tracksound assets of the bogeys, one per kind), play with eng
+    // TTS base (Dec 2026): "coachsound" - the .sms of an EOG coach (generator), switched from the CONTROL PANEL
+    static volatile Engine[] coach = new Engine[0];
+    static String coachKuid = "";
+    static boolean coachOn;
+    static volatile float coachD = -1f;            // metres camera -> the EOG coach (HUD line TTSCSND d=)
     static volatile boolean gamePaused;          // r157: the game is paused (router "World, Paused" in Trainz.log)
     static volatile boolean nearAC;              // r156: the vehicle nearest to the camera is an AC coach (TTSNEAR)
+    static volatile boolean nearSealed;          // TTS base (Dec 2026): AC coach by name too - closed windows (rain)
     static String trkLine = "";                  // last TTSTRK line handled
     static long trkTry;                          // when a track sound that could not be found was tried
 
@@ -87,6 +93,7 @@ public final class TTSSms {
     /** called by the TTSHornPad watcher with every new piece of Trainz.log */
     static void fromLog(String s, File base, TTSHornPad.Watcher w) {
         trackFromLog(s, w);
+        coachFromLog(s, w);
         nearFromLog(s);
         pauseFromLog(s);
         int i = s.lastIndexOf("TTSSMS: ");
@@ -362,7 +369,7 @@ public final class TTSSms {
 
     // ====================================================================================== start / stop
     static synchronized void start() {
-        if (eng == null && trk.length == 0) return;   // r154: a track sound plays also behind a loco without .sms
+        if (eng == null && trk.length == 0 && coach.length == 0) return;   // r154: a track sound plays also behind a loco without .sms
         running = true;
         if (testNs >= 0) return;
         if (th != null && th.isAlive()) {
@@ -450,6 +457,82 @@ public final class TTSSms {
         }
     }
 
+    /**
+     * TTS base (Dec 2026): "TTSCSND: <coachsound kuid> on=<0|1> d=<m>" / "TTSCSND: none" - the EOG coach of the
+     * driven train.  Its sound asset (kind enginesound, tts-sms "x.sms") plays as one more engine: switched on it gets
+     * EnginePowerOn (23: start-up, then its idle loop), off EnginePowerOff (24: the stop sound).
+     */
+    static void coachFromLog(String s, TTSHornPad.Watcher w) {
+        try {
+            int i = s.lastIndexOf("TTSCSND: ");
+            if (i < 0) return;
+            int e = s.indexOf('\n', i);
+            if (e < 0) e = s.length();
+            String line = s.substring(i + 9, e).trim();
+            if (line.equals("none") || line.length() == 0) {
+                if (coach.length > 0) TTSHornPad.log("sms coach: none");
+                coach = new Engine[0];
+                coachKuid = "";
+                return;
+            }
+            String[] p = line.split("\\s+");
+            String k = TTSHornPad.Watcher.normKuid(p[0]);
+            boolean on = false;
+            float d = -1f;
+            for (int q = 1; q < p.length; q++) {
+                if (p[q].startsWith("on=")) on = p[q].equals("on=1");
+                else if (p[q].startsWith("d=")) {
+                    try {
+                        d = Float.parseFloat(p[q].substring(2));
+                    } catch (NumberFormatException x) {
+                        d = -1f;
+                    }
+                }
+            }
+            coachD = d;
+            if (!k.equals(coachKuid) && !on) {
+                // a generator that is off: nothing to hear yet (its .sms is opened when it is switched on - an
+                // EnginePowerOff now would play its stop sound at the start of the session)
+                coachKuid = k;
+                coachOn = false;
+                coach = new Engine[0];
+                return;
+            }
+            if (!k.equals(coachKuid) || (on && coach.length == 0)) {
+                coachKuid = k;
+                Engine en = null;
+                File dir = w == null ? null : w.findDir(k);
+                if (dir != null && dir.isDirectory()) en = Engine.open(dir);
+                if (en == null) {
+                    TTSHornPad.log("sms coach " + k + ": no .sms found");
+                    coach = new Engine[0];
+                    return;
+                }
+                en.isCoach = true;
+                en.coachEv(23);                      // switched on: start-up, then its idle loop
+                coachOn = on;
+                coach = new Engine[]{en};
+                TTSHornPad.log("sms coach " + k + " streams=" + en.streamCount() + " on=" + on);
+                synchronized (in) {
+                    in.notifyAll();
+                }
+                start();
+                return;
+            }
+            if (on != coachOn) {
+                coachOn = on;
+                for (Engine en : coach) en.coachEv(on ? 23 : 24);
+                TTSHornPad.log("sms coach " + (on ? "on" : "off"));
+                synchronized (in) {
+                    in.notifyAll();
+                }
+                start();
+            }
+        } catch (Throwable t) {
+            TTSHornPad.log("sms coach: " + t);
+        }
+    }
+
     /** r157: the game's pause (Esc / pause button): every .sms sound stops until "World, Unpaused" */
     static void pauseFromLog(String s) {
         int pi = s.lastIndexOf("message World, Paused");
@@ -479,6 +562,26 @@ public final class TTSSms {
         boolean ac = name.contains("acsms=1");
         if (ac != nearAC) TTSHornPad.log("near: " + name + (ac ? " = AC coach" : " = non-AC"));
         nearAC = ac;
+        String nm = name;
+        int bar = nm.indexOf('|');
+        if (bar > 0) nm = nm.substring(0, bar);
+        boolean sealed = ac || isAC(nm) || isAC(name.replace("acsms=0", "")) || sealedName(name);
+        if (sealed != nearSealed) TTSHornPad.log("near: " + (sealed ? "closed AC coach - rain quiet" : "open coach"));
+        nearSealed = sealed;
+    }
+
+    /** TTS base (Dec 2026): coaches that are air-conditioned by type (LHB, chair car, Rajdhani ...) - for the rain */
+    static boolean sealedName(String name) {
+        String u = name.toUpperCase(Locale.US);
+        if (u.contains("NON AC") || u.contains("NON-AC") || u.contains("NONAC") || u.contains("GENERAL")
+                || u.contains("SLEEPER") && !u.contains("AC") || u.contains("EOG") || u.contains("SLR")) return false;
+        String[] keys = {"LHB", "CHAIRCAR", "CHAIR CAR", "CHAIR_CAR", "RAJDHANI", "SHATABDI", "VANDE", "DURONTO",
+                "TEJAS", "HUMSAFAR", "GARIB", "GATIMAAN", "GATIMAN", "ANUBHUTI", "VISTADOME"};
+        for (String k : keys) if (u.contains(k)) return true;
+        String[] w = u.split("[^A-Z0-9]+");
+        for (String t : w) if (t.equals("1A") || t.equals("2A") || t.equals("3A") || t.equals("3E") || t.equals("CC")
+                || t.equals("EC") || t.equals("EA") || t.equals("FC")) return true;
+        return false;
     }
 
     /**
@@ -532,9 +635,10 @@ public final class TTSSms {
                     Engine r = eng;
                     if (r != null) r.reset();
                     for (Engine rt : trk) rt.reset();
+                    for (Engine rc : coach) rc.reset();
                 }
                 synchronized (in) {
-                    while (!running || paused || gamePaused || (eng == null && trk.length == 0)) {
+                    while (!running || paused || gamePaused || (eng == null && trk.length == 0 && coach.length == 0)) {
                         if (track != null) {
                             try {
                                 track.pause();
@@ -548,7 +652,8 @@ public final class TTSSms {
                 }
                 Engine e = eng;
                 Engine[] tks = trk;
-                if (e == null && tks.length == 0) continue;
+                Engine[] cks = coach;
+                if (e == null && tks.length == 0 && cks.length == 0) continue;
                 if (tick <= 0) {
                     long tn = now();
                     int[] evs;
@@ -561,6 +666,7 @@ public final class TTSSms {
                     }
                     if (e != null) e.control(tn, evs);
                     for (Engine tk : tks) tk.control(tn, evs);
+                    for (Engine ck : cks) ck.control(tn, ck.takeEv());
                     tick += UPDATE_S;
                 }
                 tick -= (double) CHUNK / RATE;
@@ -568,6 +674,10 @@ public final class TTSSms {
                 else Arrays.fill(acc, 0f);
                 for (Engine tk : tks) {
                     tk.render(acc2, CHUNK);
+                    for (int i = 0; i < CHUNK; i++) acc[i] += acc2[i];
+                }
+                for (Engine ck : cks) {
+                    ck.render(acc2, CHUNK);
                     for (int i = 0; i < CHUNK; i++) acc[i] += acc2[i];
                 }
                 limiter.run(acc, lim);
@@ -868,6 +978,11 @@ public final class TTSSms {
                 d = (float) Math.sqrt(ps * ps + pb * pb);
                 vr = pu * ps / d;
             }
+            if (isCoach) {                                    // TTS base: the EOG coach, not the loco
+                float cd = coachD;
+                d = cd >= 0f ? Math.max(2f, cd) : 30f;
+                vr = 0f;
+            }
             if (d < 0f) d = 5f;
             // smooth distance: a nearest-coach change or a 5-per-second step must not jump the volume
             if (dSm < 0f || Math.abs(d - dSm) > 150f) dSm = d;
@@ -881,7 +996,7 @@ public final class TTSSms {
             // coach (sealed) much quieter and duller.  An .sms with its own cab / passenger streams keeps them;
             // in an AC coach it is still taken down (also the "ac ext" .sms).
             muffleTo = 0f;
-            if (isTrack && ci != 0) {
+            if ((isTrack || isCoach) && ci != 0) {
                 boolean own = false;
                 for (Source s : sources) if (ci == 1 ? s.actCab : s.actPass) own = true;
                 if (!own) vars.cam = 0;
@@ -912,6 +1027,19 @@ public final class TTSSms {
         final Vars vars = new Vars();
 
         boolean isTrack;            // r154: a track sound (bogeys), not the loco
+        boolean isCoach;            // TTS base: an EOG coach's sound (coachsound) - its own events only
+        final int[] cEv = new int[16];
+        int cEvN;
+
+        synchronized void coachEv(int ev) {
+            if (cEvN < cEv.length) cEv[cEvN++] = ev;
+        }
+
+        synchronized int[] takeEv() {
+            int[] r = Arrays.copyOf(cEv, cEvN);
+            cEvN = 0;
+            return r;
+        }
         float muffleTo, muffle, lp; // r154: 0 = open, 1 = heard through the cab / coach body
         float mGainTo = 0.5f, mGain = 0.5f, mFc = 1400f;   // r156: gain / low-pass of that body (cab, coach, AC coach)
         float dSm = -1f;            // r158: smoothed distance

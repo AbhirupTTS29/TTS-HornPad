@@ -2281,8 +2281,10 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             }
             if (!storm && thPos < 0) nextThunder = 0;
             int cin = TTSHornPad.camIn;
-            float cabTg = cin == 1 ? 0.30f : cin == 2 ? 0.40f : 1f;
-            float cabMt = cin == 1 ? 0.85f : cin == 2 ? 0.75f : 0f;
+            // TTS base (Dec 2026): inside a closed AC coach the rain is only a soft, dull rumble on the roof
+            boolean sealed = cin == 2 && TTSSms.nearSealed;
+            float cabTg = cin == 1 ? 0.30f : sealed ? 0.10f : cin == 2 ? 0.40f : 1f;
+            float cabMt = cin == 1 ? 0.85f : sealed ? 0.96f : cin == 2 ? 0.75f : 0f;
             for (int i = 0; i < chunk; i++) {
                 level += (tgt - level) * (1f / (RATE * 2.5f));      // rain swells / dies away over a few seconds
                 if (--gustN <= 0) {                                  // gusts: the rain comes in waves
@@ -2413,6 +2415,10 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
         int swWant[] = new int[5];
         long msUntil[] = new long[6], hmUntil;
         boolean msWant[] = new boolean[6];
+        boolean eogWant;                      // TTS base: EOG generator switch waiting for the HUD script
+        long eogUntil;
+        int[] exWant = new int[2];            // TTS base: signal exchange front / back 0 off 1 green 2 red
+        long[] exUntil = new long[2];
         int hmWant;
         volatile long objTime;                // when the objects came (distances run on with the speed)
         volatile int objTrav;
@@ -2585,6 +2591,34 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             boolean gs = f != null && f.length > 1 && (num(f[1], 0) >> i & 1) != 0;
             if (moUntil[i] != 0 && System.currentTimeMillis() < moUntil[i]) return moWant[i];
             moUntil[i] = 0;
+            return gs;
+        }
+
+        /** TTS base: EOG coaches of the train (TTSMS field 10) and the generator switch (field 11) */
+        int eogN() {
+            String[] f = msts;
+            return f != null && f.length > 10 ? num(f[10], 0) : 0;
+        }
+
+        /** TTS base: vehicles with signal exchange lamps (TTSMS field 12), front (13) / back (14) state */
+        int exN() {
+            String[] f = msts;
+            return f != null && f.length > 12 ? num(f[12], 0) : 0;
+        }
+
+        int ex(int end) {
+            String[] f = msts;
+            int gs = f != null && f.length > 13 + end ? num(f[13 + end], 0) : 0;
+            if (exUntil[end] != 0 && System.currentTimeMillis() < exUntil[end]) return exWant[end];
+            exUntil[end] = 0;
+            return gs;
+        }
+
+        boolean eog() {
+            String[] f = msts;
+            boolean gs = f != null && f.length > 11 && num(f[11], 0) != 0;
+            if (eogUntil != 0 && System.currentTimeMillis() < eogUntil) return eogWant;
+            eogUntil = 0;
             return gs;
         }
 
@@ -2978,6 +3012,23 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
                     Hud.send(a);
                     break;
                 }
+                case 90:      // TTS base: signal exchange front off / green / red, back off / green / red
+                case 91:
+                case 92:
+                case 93:
+                case 94:
+                case 95: {
+                    int end = a >= 93 ? 1 : 0;
+                    h.exWant[end] = (a - 90) % 3;
+                    h.exUntil[end] = now + 2500;
+                    Hud.send(a);
+                    break;
+                }
+                case 39:      // TTS base: EOG generator on / off
+                    h.eogWant = !h.eog();
+                    h.eogUntil = now + 2500;
+                    Hud.send(39);
+                    break;
                 case 36:      // r166: headlight off / dim / bright
                 case 37:
                 case 38:
@@ -3447,6 +3498,7 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             if (dl + dr > 0) { secs++; rows += (dl > 0 ? 1 : 0) + (dr > 0 ? 1 : 0); }
             int cab = (h.msN(4) > 0 ? 1 : 0) + (h.msN(5) > 0 ? 1 : 0);
             if (cab > 0) { secs++; rows += cab; }
+            if (h.eogN() > 0) { secs++; rows++; }        // TTS base: COACH - EOG generator
             secs++; rows += 2;                            // markers both ends, emergency flasher
             return rows * step + secs * sec + 1.3f * rowH + 4 * sc;
         }
@@ -3491,6 +3543,23 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
         }
 
         /** r166: OFF / DIM / BRIGHT chooser (commands 36 / 37 / 38) */
+        /** TTS base: signal exchange row - name, then OFF / GREEN / RED */
+        void exRow(Canvas c, String name, int sel, int cmd0, float L, float y, float panelW, float rh, float fsSmall) {
+            String[] nm = {"OFF", "GREEN", "RED"};
+            int[] col = {0xFFB0B8C8, 0xFF38E07B, 0xFFFF4040};
+            float lw = panelW * 0.26f;
+            text(c, name, L + 10 * sc, y + (rh - fsSmall) / 2, fsSmall, 0xFFFFFFFF, true, lw);
+            float w = (panelW - lw - 12 * sc) / 3f;
+            for (int i = 0; i < 3; i++) {
+                float x = L + lw + 6 * sc + i * w;
+                boolean on = sel == i;
+                box(c, x + 1 * sc, y, w - 2 * sc, rh, on ? (i == 0 ? 0xF03A2A1A : i == 1 ? 0xF0143C28 : 0xF0401818) : 0xF0162440);
+                if (on) box(c, x + 1 * sc, y, w - 2 * sc, 3 * sc, col[i]);
+                textC(c, nm[i], x, y, w, rh, fsSmall * 0.9f, on ? 0xFFFFFFFF : 0xFF8A97AD, true);
+                hit(x, y, x + w, y + rh, cmd0 + i);
+            }
+        }
+
         void segRow(Canvas c, int sel, float L, float y, float panelW, float rh, float fsSmall) {
             String[] nm = {"OFF", "DIM", "BRIGHT"};
             float w = (panelW - 12 * sc) / 3f;
@@ -3586,6 +3655,12 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
                     y += step;
                 }
             }
+            if (h.eogN() > 0) {
+                section(c, "COACH", L, y, panelW, fsSmall);
+                y += sec;
+                toggleRow(c, h.eogN() > 1 ? "EOG generators (" + h.eogN() + ")" : "EOG generator", h.eog(), 39, L, y, panelW, rh, fs, 0);
+                y += step;
+            }
             section(c, "MARKERS / FLASHER", L, y, panelW, fsSmall);
             y += sec;
             toggleRow(c, "Marker lights", h.light(2) && h.light(3), 11, L, y, panelW, rh, fs, 0);
@@ -3603,7 +3678,7 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             float bodyH = h.cpPage == 1 ? locoH(h, step, sec, rowH)
                     : h.cpPage == 3 ? othersH(h, step, sec, rowH)
                     : h.cpPage == 2 ? sec + Math.max(1, h.swDist.length) * step + 1.3f * rowH + 4 * sc
-                    : 8 * step + 3 * sec + 1.3f * rowH + 4 * sc;
+                    : 8 * step + 3 * sec + 1.3f * rowH + 4 * sc + (h.exN() > 0 ? 2 * step + sec : 0);
             bodyH += tabH;
             float panelH = h.lightsOn ? rowH + 8 * sc + bodyH : rowH + 8 * sc;
             float top = Hh * 0.22f;
@@ -3677,7 +3752,16 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             toggleRow(c, "Flasher back", h.light(5), 15, L, y, panelW, rh, fs, 0);
             y += step;
             toggleRow(c, "Emergency flasher", h.light(6), 16, L, y, panelW, rh, fs, 0);
-            y += step + 2 * sc;
+            y += step;
+            if (h.exN() > 0) {
+                section(c, "SIGNAL EXCHANGE", L, y, panelW, fsSmall);
+                y += sec;
+                exRow(c, "Front", h.ex(0), 90, L, y, panelW, rh, fsSmall);
+                y += step;
+                exRow(c, "Back", h.ex(1), 93, L, y, panelW, rh, fsSmall);
+                y += step;
+            }
+            y += 2 * sc;
             String[] lf = h.lights;
             text(c, lf != null && lf.length > 8 ? lf[8] : "", L + 8 * sc, y, fsSmall, 0xFF93A7C2, false, panelW - 16 * sc);
         }
