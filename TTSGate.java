@@ -592,6 +592,22 @@ public final class TTSGate {
             return b;
         }
 
+        /** dec3: the game logo from the APK (res/drawable/icon_trainz.png), else the launcher icon; null = text badge */
+        View logoView() {
+            try {
+                android.graphics.drawable.Drawable d = null;
+                int id = getResources().getIdentifier("icon_trainz", "drawable", getPackageName());
+                if (id != 0) d = getResources().getDrawable(id);
+                if (d == null) d = getPackageManager().getApplicationIcon(getPackageName());
+                if (d == null) return null;
+                android.widget.ImageView iv = new android.widget.ImageView(this);
+                iv.setImageDrawable(d);
+                iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+                iv.setAdjustViewBounds(true);
+                return iv;
+            } catch (Throwable t) { return null; }
+        }
+
         @Override protected void onCreate(Bundle b) {
             super.onCreate(b);
             dev = deviceId(this);
@@ -613,10 +629,15 @@ public final class TTSGate {
             left.setOrientation(LinearLayout.VERTICAL);
             left.setGravity(Gravity.CENTER_HORIZONTAL);
 
-            TextView badge = text("TTS", 0xFF1A1200, 13f, true);
-            badge.setGravity(Gravity.CENTER);
-            bg(badge, round(GOLD, 0, dp(10), 0));
-            left.addView(badge, new LinearLayout.LayoutParams(dp(52), dp(30)));
+            View logo = logoView();                                  // the game logo (icon_trainz), else the app icon
+            int ls = dp(wide ? 60 : 84);
+            if (logo != null) left.addView(logo, new LinearLayout.LayoutParams(ls, ls));
+            else {
+                TextView badge = text("TTS", 0xFF1A1200, 13f, true);
+                badge.setGravity(Gravity.CENTER);
+                bg(badge, round(GOLD, 0, dp(10), 0));
+                left.addView(badge, new LinearLayout.LayoutParams(dp(52), dp(30)));
+            }
 
             TextView title = text("TTS Trainz Simulator", GOLD, 22f, true);
             title.setGravity(Gravity.CENTER);
