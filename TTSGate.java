@@ -60,6 +60,7 @@ import javax.crypto.spec.SecretKeySpec;
 public final class TTSGate {
 
     static final int GRACE_DAYS = 7;
+    static int POLL_MS = 20000;                 // dec3: pending accounts are asked again this often
     static final byte[] SESS_SECRET = "tts-trainz-gate-v1-1078783-keep".getBytes();
 
     // overridable for the host test only
@@ -80,6 +81,7 @@ public final class TTSGate {
     public static boolean check(Activity game) {
         if (passed) return true;
         Context app = game.getApplicationContext();
+        logCtx = app;
         loadConfig(app);
         if (offlineOk(app)) {
             passed = true;
@@ -88,6 +90,36 @@ public final class TTSGate {
         }
         show(game);
         return false;
+    }
+
+    /**
+     * dec3: the login comes BEFORE the game is loaded - called when the launcher (trainzlauncher) is created.
+     * A phone without a valid session gets the login screen now, while the app is still small: the browser of the
+     * Google sign-in no longer pushes a fully loaded game out of memory (that killed the sign-in on some phones).
+     * -> true = the launcher was closed; the login screen opens it again when the player is through.
+     */
+    public static boolean beforeLauncher(Activity launcher) {
+        try {
+            if (passed) return false;
+            Context app = launcher.getApplicationContext();
+            logCtx = app;
+            loadConfig(app);
+            if (offlineOk(app)) {
+                passed = true;
+                recheckAsync(launcher);
+                return false;
+            }
+            glog("login needed before the game loads");
+            Intent i = new Intent(launcher, GateActivity.class);
+            i.putExtra("tts_next", launcher.getClass().getName());
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            launcher.startActivity(i);
+            launcher.finish();
+            return true;
+        } catch (Throwable t) {
+            glog("beforeLauncher: " + t);
+            return false;                         // the game's own check (onResume) still keeps it shut
+        }
     }
 
     static void show(Activity from) {
@@ -292,8 +324,9 @@ public final class TTSGate {
             a.uid = uid; a.refresh = refresh;
             return a;
         } catch (HttpErr he) {
+            glog("google token/idp http " + he.code + " " + shortErr(he.body));
             if (he.code >= 500 || he.code == 429) return new Res(NET, "Server busy. Try again in a moment.");
-            return new Res(ERR, "Google sign-in failed (" + he.code + ").");
+            return new Res(ERR, "Google sign-in failed (" + he.code + " " + shortErr(he.body) + ").");
         } catch (Throwable t) {
             return new Res(NET, "No connection. Check your internet.");
         }
@@ -326,13 +359,14 @@ public final class TTSGate {
                 doc = new JSONObject(http("GET", url, null, idToken));
             } catch (HttpErr he) {
                 if (he.code == 404) {
-                    if (email.length() > 0) register(url, idToken, email);
+                    if (email.length() > 0) register(url, idToken, email, dev);
                     return new Res(PENDING, "Request sent. Waiting for the developer to approve your access.");
                 }
                 throw he;
             }
             JSONObject f = doc.optJSONObject("fields");
             String status = fsStr(f, "status"), bound = fsStr(f, "device");
+            glog("access: status=" + status + " bound=" + (bound.length() == 0 ? "-" : (bound.equals(dev) ? "this phone" : "other phone")));
             boolean admin = fsBool(f, "admin");
             if (admin) {
                 if (bound.length() == 0) bind(url, idToken, dev);     // owner: works on any phone, binding is only informative
@@ -341,39 +375,84 @@ public final class TTSGate {
             if ("blocked".equals(status)) return new Res(BLOCKED, "This account is blocked.");
             if (!"approved".equals(status)) return new Res(PENDING, "Waiting for the developer to approve your access.");
             if (bound.length() == 0) {
-                bind(url, idToken, dev);
+                int bc = bind(url, idToken, dev);
                 // two phones can race the first bind: only the first PATCH wins, so READ IT BACK and compare
                 JSONObject again = new JSONObject(http("GET", url, null, idToken));
                 String now = fsStr(again.optJSONObject("fields"), "device");
+                if (now.length() == 0) {
+                    glog("bind refused (http " + bc + ")");
+                    return new Res(ERR, "Approved, but this phone could not be saved (http " + bc
+                        + "). Ask the developer to check the Firestore rules.");
+                }
                 if (!dev.equals(now)) return new Res(OTHER_DEVICE, "This account is already used on another device.");
             } else if (!bound.equals(dev)) {
                 return new Res(OTHER_DEVICE, "This account is already used on another device.");
             }
             return new Res(OK, "");
         } catch (HttpErr he) {
+            glog("access http " + he.code);
             if (he.code == 401 || he.code == 403) return new Res(ERR, "Access check was refused.");
             return new Res(NET, "No connection. Check your internet.");
         } catch (Throwable t) {
+            glog("access: " + t);
             return new Res(NET, "No connection. Check your internet.");
         }
     }
 
-    static void register(String docUrl, String idToken, String email) {
+    /** the access request: status pending + email + time, and (dec3) the requesting phone's id, so the developer
+     *  sees which phone asked and that phone is bound as soon as he approves.  Firestore rules from before dec3
+     *  refuse the extra field - then the request is sent again without it (the phone binds at the first open). */
+    static void register(String docUrl, String idToken, String email, String dev) {
+        String url = docUrl + "?currentDocument.exists=false&updateMask.fieldPaths=status"
+            + "&updateMask.fieldPaths=email&updateMask.fieldPaths=at";
         try {
             JSONObject fields = new JSONObject();
             fields.put("status", strVal("pending"));
             fields.put("email", strVal(email));
             fields.put("at", intVal(System.currentTimeMillis() / 1000));
-            String url = docUrl + "?currentDocument.exists=false&updateMask.fieldPaths=status"
-                + "&updateMask.fieldPaths=email&updateMask.fieldPaths=at";
+            if (dev != null && dev.length() > 0) {
+                JSONObject f2 = new JSONObject(fields.toString()).put("device", strVal(dev));
+                try {
+                    http("PATCH", url + "&updateMask.fieldPaths=device", new JSONObject().put("fields", f2).toString(), idToken);
+                    glog("request sent (with device)");
+                    return;
+                } catch (HttpErr he) {
+                    glog("request with device refused (http " + he.code + "), sending without");
+                }
+            }
             http("PATCH", url, new JSONObject().put("fields", fields).toString(), idToken);
-        } catch (Throwable ignore) { }
+            glog("request sent");
+        } catch (Throwable t) {
+            glog("request failed: " + t);
+        }
     }
 
-    static void bind(String docUrl, String idToken, String dev) {
+    /** -> 200 when the phone id was written, else the http code (0 = no connection) */
+    static int bind(String docUrl, String idToken, String dev) {
         try {
             JSONObject fields = new JSONObject().put("device", strVal(dev));
             http("PATCH", docUrl + "?updateMask.fieldPaths=device", new JSONObject().put("fields", fields).toString(), idToken);
+            glog("phone bound");
+            return 200;
+        } catch (HttpErr he) {
+            return he.code;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** dec3: a small log (codes only, no tokens / passwords) next to TTSOffline.log - TTSGate.log */
+    static Context logCtx;
+    static synchronized void glog(String m) {
+        try {
+            if (logCtx == null) return;
+            java.io.File d = logCtx.getExternalFilesDir(null);
+            if (d == null) return;
+            java.io.File f = new java.io.File(d, "TTSGate.log");
+            if (f.length() > 256 * 1024) f.delete();
+            java.io.FileOutputStream o = new java.io.FileOutputStream(f, true);
+            o.write((new java.util.Date() + "  " + m + "\n").getBytes("UTF-8"));
+            o.close();
         } catch (Throwable ignore) { }
     }
 
@@ -433,90 +512,319 @@ public final class TTSGate {
     // ---------------------------------------------------------------- login screen
     public static final class GateActivity extends Activity {
         EditText email, pass;
-        TextView status;
-        Button loginBtn, signupBtn, googleBtn;
+        TextView status, devView;
+        View loginBtn, signupBtn, googleBtn;
         String dev;
         GFlow flow;
+        volatile String pendRefresh = "";          // dec3: a pending account is re-checked by itself
+        volatile boolean polling = false, alive = true;
+        String next = null;
+        float density = 2f;
+        boolean passShown = false;
+
+        // dec3 look: dark card, gold accent (the game's colours)
+        static final int BG_TOP = 0xFF101A2A, BG_BOT = 0xFF05080D, CARD = 0xFF121B28, CARD_LINE = 0xFF26354A,
+            FIELD = 0xFF0A1019, FIELD_LINE = 0xFF2B3B52, GOLD = 0xFFFFC94A, TEXT = 0xFFE8EDF3, MUTED = 0xFF8C98A8,
+            FAINT = 0xFF5A6676;
+
+        int dp(float v) { return (int) (v * density + 0.5f); }
+
+        static android.graphics.drawable.GradientDrawable round(int fill, int line, float radiusPx, int linePx) {
+            android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+            g.setColor(fill);
+            g.setCornerRadius(radiusPx);
+            if (linePx > 0) g.setStroke(linePx, line);
+            return g;
+        }
+
+        @SuppressWarnings("deprecation")
+        static void bg(View v, android.graphics.drawable.Drawable d) {
+            try { v.setBackgroundDrawable(d); } catch (Throwable t) { }
+        }
+
+        TextView text(String s, int color, float sp, boolean bold) {
+            TextView t = new TextView(this);
+            t.setText(s); t.setTextColor(color); t.setTextSize(sp);
+            if (bold) t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            return t;
+        }
+
+        LinearLayout.LayoutParams lp(int w, int h, int top) {
+            LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(w, h);
+            l.topMargin = top;
+            return l;
+        }
+
+        /** a flat rounded button (TextView: same look on every Android version / skin) */
+        TextView button(String label, int fill, int line, int textColor) {
+            TextView b = text(label, textColor, 15f, true);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(dp(12), 0, dp(12), 0);
+            b.setClickable(true); b.setFocusable(true);
+            bg(b, round(fill, line, dp(12), line == 0 ? 0 : dp(1)));
+            return b;
+        }
+
+        boolean compact = false;                    // landscape: slimmer fields
+
+        EditText field(String hint, int type) {
+            EditText e = new EditText(this);
+            e.setHint(hint);
+            e.setSingleLine(true);
+            e.setInputType(type);
+            e.setTextColor(TEXT); e.setHintTextColor(FAINT); e.setTextSize(15f);
+            e.setPadding(dp(14), dp(compact ? 10 : 12), dp(14), dp(compact ? 10 : 12));
+            bg(e, null);
+            return e;
+        }
+
+        /** a field inside a rounded box whose border turns gold while typing */
+        LinearLayout box(final EditText e, View right) {
+            final LinearLayout b = new LinearLayout(this);
+            b.setOrientation(LinearLayout.HORIZONTAL);
+            b.setGravity(Gravity.CENTER_VERTICAL);
+            bg(b, round(FIELD, FIELD_LINE, dp(10), dp(1)));
+            b.addView(e, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            if (right != null) b.addView(right);
+            e.setOnFocusChangeListener(new View.OnFocusChangeListener() { public void onFocusChange(View v, boolean f) {
+                bg(b, round(FIELD, f ? GOLD : FIELD_LINE, dp(10), dp(f ? 2 : 1)));
+            } });
+            return b;
+        }
 
         @Override protected void onCreate(Bundle b) {
             super.onCreate(b);
             dev = deviceId(this);
+            logCtx = getApplicationContext();
             loadConfig(getApplicationContext());
+            try { next = getIntent().getStringExtra("tts_next"); } catch (Throwable t) { next = null; }
             try { getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE); } catch (Throwable t) { }
+            int sw = 0, sh = 0;
+            try {
+                android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+                density = m.density; sw = m.widthPixels; sh = m.heightPixels;
+            } catch (Throwable t) { }
+            boolean wide = sw > sh && sw > 0;                       // landscape: two columns, fits without scrolling
+            compact = wide;
+            final int MATCH = LinearLayout.LayoutParams.MATCH_PARENT, WRAP = LinearLayout.LayoutParams.WRAP_CONTENT;
 
-            LinearLayout root = new LinearLayout(this);
-            root.setOrientation(LinearLayout.VERTICAL);
-            root.setPadding(48, 48, 48, 48);
-            root.setGravity(Gravity.CENTER_HORIZONTAL);
+            // ---- left: who we are + Google
+            LinearLayout left = new LinearLayout(this);
+            left.setOrientation(LinearLayout.VERTICAL);
+            left.setGravity(Gravity.CENTER_HORIZONTAL);
 
-            TextView t = new TextView(this);
-            t.setText("TTS Trainz Simulator");
-            t.setTextColor(0xFFFFD060); t.setTextSize(22f); t.setGravity(Gravity.CENTER);
-            root.addView(t);
+            TextView badge = text("TTS", 0xFF1A1200, 13f, true);
+            badge.setGravity(Gravity.CENTER);
+            bg(badge, round(GOLD, 0, dp(10), 0));
+            left.addView(badge, new LinearLayout.LayoutParams(dp(52), dp(30)));
 
-            TextView sub = new TextView(this);
-            sub.setText("Sign in to play");
-            sub.setTextColor(0xFFAAB4C0); sub.setTextSize(14f); sub.setGravity(Gravity.CENTER);
-            sub.setPadding(0, 6, 0, 24);
-            root.addView(sub);
+            TextView title = text("TTS Trainz Simulator", GOLD, 22f, true);
+            title.setGravity(Gravity.CENTER);
+            left.addView(title, lp(WRAP, WRAP, dp(10)));
+            TextView sub = text("Sign in to start the game", MUTED, 13.5f, false);
+            sub.setGravity(Gravity.CENTER);
+            left.addView(sub, lp(WRAP, WRAP, dp(2)));
 
-            googleBtn = new Button(this); googleBtn.setText("Sign in with Google");
-            root.addView(googleBtn);
-            TextView or = new TextView(this);
-            or.setText("or use email");
-            or.setTextColor(0xFF66707A); or.setTextSize(12f); or.setGravity(Gravity.CENTER);
-            or.setPadding(0, 12, 0, 4);
-            root.addView(or);
+            LinearLayout g = new LinearLayout(this);
+            g.setOrientation(LinearLayout.HORIZONTAL);
+            g.setGravity(Gravity.CENTER);
+            g.setClickable(true); g.setFocusable(true);
+            bg(g, round(0xFFFFFFFF, 0, dp(12), 0));
+            TextView gG = text("G", 0xFF4285F4, 19f, true);
+            g.addView(gG);
+            TextView gT = text("   Continue with Google", 0xFF1F2328, 15f, true);
+            g.addView(gT);
+            googleBtn = g;
+            left.addView(g, lp(MATCH, dp(48), dp(22)));
 
-            email = new EditText(this);
-            email.setHint("Email");
-            email.setSingleLine(true);
-            email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-            email.setTextColor(Color.WHITE); email.setHintTextColor(0xFF66707A);
-            root.addView(email);
+            TextView info = text("New accounts need the developer's approval.\nOne account plays on one phone.", FAINT, 12f, false);
+            info.setGravity(Gravity.CENTER);
+            left.addView(info, lp(WRAP, WRAP, dp(14)));
 
-            pass = new EditText(this);
-            pass.setHint("Password");
-            pass.setSingleLine(true);
-            pass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-            pass.setTextColor(Color.WHITE); pass.setHintTextColor(0xFF66707A);
-            root.addView(pass);
+            devView = text("Device ID  " + dev + "\ntap to copy", FAINT, 11f, false);
+            devView.setGravity(Gravity.CENTER);
+            try { devView.setTypeface(android.graphics.Typeface.MONOSPACE); } catch (Throwable t) { }
+            devView.setPadding(dp(8), dp(6), dp(8), dp(6));
+            left.addView(devView, lp(WRAP, WRAP, dp(10)));
 
-            loginBtn = new Button(this); loginBtn.setText("Login");
-            root.addView(loginBtn);
-            signupBtn = new Button(this); signupBtn.setText("Create account");
-            root.addView(signupBtn);
+            // ---- right: email
+            LinearLayout right = new LinearLayout(this);
+            right.setOrientation(LinearLayout.VERTICAL);
 
-            status = new TextView(this);
-            status.setTextColor(0xFFAAB4C0); status.setTextSize(13f); status.setGravity(Gravity.CENTER);
-            status.setPadding(0, 20, 0, 0);
-            root.addView(status);
+            LinearLayout orRow = new LinearLayout(this);
+            orRow.setOrientation(LinearLayout.HORIZONTAL);
+            orRow.setGravity(Gravity.CENTER_VERTICAL);
+            View l1 = new View(this); l1.setBackgroundColor(CARD_LINE);
+            orRow.addView(l1, new LinearLayout.LayoutParams(0, dp(1), 1f));
+            TextView or = text("  or with email  ", FAINT, 12f, false);
+            orRow.addView(or);
+            View l2 = new View(this); l2.setBackgroundColor(CARD_LINE);
+            orRow.addView(l2, new LinearLayout.LayoutParams(0, dp(1), 1f));
+            if (!wide) right.addView(orRow, lp(MATCH, WRAP, dp(18)));
+            else {
+                TextView eh = text("Email login", TEXT, 15f, true);
+                right.addView(eh, lp(WRAP, WRAP, 0));
+            }
 
-            TextView d = new TextView(this);
-            d.setText("Device ID: " + dev);
-            d.setTextColor(0xFF66707A); d.setTextSize(11f); d.setGravity(Gravity.CENTER);
-            d.setPadding(0, 28, 0, 0);
-            root.addView(d);
+            email = field("Email", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+            right.addView(box(email, null), lp(MATCH, WRAP, dp(wide ? 10 : 14)));
+
+            pass = field("Password (6+ characters)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            final TextView eye = text("SHOW", MUTED, 11.5f, true);
+            eye.setPadding(dp(12), dp(10), dp(14), dp(10));
+            eye.setClickable(true);
+            eye.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                passShown = !passShown;
+                pass.setInputType(InputType.TYPE_CLASS_TEXT | (passShown ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                                                                          : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+                try { pass.setSelection(pass.getText().length()); } catch (Throwable t) { }
+                eye.setText(passShown ? "HIDE" : "SHOW");
+            } });
+            right.addView(box(pass, eye), lp(MATCH, WRAP, dp(10)));
+
+            loginBtn = button("Login", GOLD, 0, 0xFF1A1200);
+            right.addView(loginBtn, lp(MATCH, dp(48), dp(14)));
+            signupBtn = button("Create account", 0x00000000, 0xFF3A4C66, TEXT);
+            right.addView(signupBtn, lp(MATCH, dp(46), dp(10)));
+
+            status = text("", MUTED, 13f, false);
+            status.setGravity(Gravity.CENTER);
+            status.setPadding(dp(12), dp(10), dp(12), dp(10));
+            status.setVisibility(View.GONE);
+            right.addView(status, lp(MATCH, WRAP, dp(14)));
+
+            // ---- card
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            int cp = dp(wide ? 18 : 22);
+            card.setPadding(cp, cp, cp, cp);
+            bg(card, round(CARD, CARD_LINE, dp(18), dp(1)));
+            if (wide) {
+                card.addView(left, new LinearLayout.LayoutParams(0, WRAP, 1f));
+                View sep = new View(this); sep.setBackgroundColor(CARD_LINE);
+                LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(dp(1), MATCH);
+                sl.leftMargin = dp(22); sl.rightMargin = dp(22);
+                card.addView(sep, sl);
+                card.addView(right, new LinearLayout.LayoutParams(0, WRAP, 1f));
+            } else {
+                card.addView(left, new LinearLayout.LayoutParams(MATCH, WRAP));
+                card.addView(right, new LinearLayout.LayoutParams(MATCH, WRAP));
+            }
+
+            LinearLayout outer = new LinearLayout(this);
+            outer.setOrientation(LinearLayout.VERTICAL);
+            outer.setGravity(Gravity.CENTER);
+            outer.setPadding(dp(16), dp(wide ? 8 : 16), dp(16), dp(wide ? 8 : 16));
+            int maxW = wide ? dp(760) : dp(440);
+            int cw = sw > 0 ? Math.min(sw - dp(32), maxW) : MATCH;
+            outer.addView(card, new LinearLayout.LayoutParams(cw, WRAP));
 
             ScrollView sv = new ScrollView(this);
-            sv.setBackgroundColor(0xFF0B0F14);
+            bg(sv, new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[] { BG_TOP, BG_BOT }));
             sv.setFillViewport(true);
-            sv.addView(root);
+            sv.addView(outer);
             setContentView(sv);
 
             loginBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { go(false); } });
             signupBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { go(true); } });
             googleBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { goGoogle(); } });
+            devView.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                try {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Device ID", dev));
+                    setStatus("Device ID copied.", true);
+                } catch (Throwable t) { }
+            } });
         }
 
         @Override public void onBackPressed() { finishAffinity(); }   // no way past the gate
 
-        @Override protected void onDestroy() { if (flow != null) flow.cancel(); showing = false; super.onDestroy(); }
+        @Override protected void onDestroy() { alive = false; if (flow != null) flow.cancel(); showing = false; super.onDestroy(); }
+
+        @Override protected void onNewIntent(Intent i) {
+            super.onNewIntent(i);
+            try { String n = i.getStringExtra("tts_next"); if (n != null) next = n; } catch (Throwable t) { }
+        }
+
+        /** through the gate: back to the game behind, or (login before loading) open the launcher again */
+        void proceed(String uid, String refresh) {
+            saveSession(getApplicationContext(), uid, dev, refresh);
+            passed = true;
+            glog("gate passed");
+            runOnUiThread(new Runnable() { public void run() {
+                if (next != null) {
+                    try {
+                        Intent l = new Intent();
+                        l.setClassName(getPackageName(), next);
+                        l.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(l);
+                    } catch (Throwable t) { glog("reopen launcher: " + t); }
+                }
+                finish();
+            } });
+        }
+
+        /** dec3: waiting for approval - asks Firebase again every 20 s and opens by itself once approved */
+        void pollPending(final String refresh) {
+            pendRefresh = refresh == null ? "" : refresh;
+            if (polling || pendRefresh.length() == 0) return;
+            polling = true;
+            new Thread(new Runnable() { public void run() {
+                try {
+                    for (int n = 0; alive && n < 90; n++) {              // 30 minutes
+                        try { Thread.sleep(POLL_MS); } catch (InterruptedException e) { break; }
+                        if (!alive || passed) break;
+                        Res r = recheck(pendRefresh, dev);
+                        if (r.refresh != null && r.refresh.length() > 0) pendRefresh = r.refresh;
+                        if (r.code == OK) { proceed(r.uid, r.refresh); break; }
+                        if (r.code == BLOCKED || r.code == OTHER_DEVICE || r.code == ERR) {
+                            if (r.msg != null && r.msg.length() > 0) setStatus(r.msg, true);
+                            if (r.code != ERR) break;
+                        }
+                    }
+                } finally { polling = false; }
+            } }).start();
+        }
+
+        void result(Res r) {
+            if (r.code == OK) { proceed(r.uid, r.refresh); return; }
+            glog("result " + r.code + " " + r.msg);
+            if (r.code == PENDING) {
+                setStatus(r.msg + "\nThis screen opens the game by itself once you are approved.", true);
+                pollPending(r.refresh);
+            } else {
+                setStatus(r.msg, true);
+            }
+        }
 
         void setStatus(final String s, final boolean enable) {
             runOnUiThread(new Runnable() { public void run() {
-                status.setText(s); loginBtn.setEnabled(enable); signupBtn.setEnabled(enable); googleBtn.setEnabled(true);
+                status.setText(s);
+                status.setVisibility(s == null || s.length() == 0 ? View.GONE : View.VISIBLE);
+                int[] c = tone(s);
+                status.setTextColor(c[0]);
+                bg(status, round(c[1], c[2], dp(10), dp(1)));
+                loginBtn.setEnabled(enable); signupBtn.setEnabled(enable); googleBtn.setEnabled(true);
+                loginBtn.setAlpha(enable ? 1f : 0.45f); signupBtn.setAlpha(enable ? 1f : 0.45f);
             } });
+        }
+
+        /** status colour: amber = waiting for approval, blue = working, green = done, red = a problem */
+        static int[] tone(String s) {
+            String l = s == null ? "" : s.toLowerCase(java.util.Locale.ROOT);
+            if (l.contains("could not") || l.contains("failed") || l.contains("refused") || l.contains("blocked")
+                || l.contains("another") || l.contains("wrong") || l.contains("invalid") || l.contains("timed out")
+                || l.contains("cancelled") || l.contains("not configured") || l.contains("no internet"))
+                return new int[] { 0xFFFF9A8F, 0x22E5484D, 0x66E5484D };
+            if (l.contains("waiting") || l.contains("request sent") || l.contains("pending") || l.contains("approve"))
+                return new int[] { 0xFFFFD27A, 0x22FFB020, 0x66FFB020 };
+            if (l.endsWith("...") || l.contains("opening google") || l.contains("checking"))
+                return new int[] { 0xFF9CC8FF, 0x1F4A90E2, 0x554A90E2 };
+            if (l.contains("copied") || l.startsWith("welcome") || l.contains("approved!"))
+                return new int[] { 0xFF8FE3A8, 0x1F2EB872, 0x552EB872 };
+            return new int[] { 0xFFFF9A8F, 0x22E5484D, 0x66E5484D };
         }
 
         void goGoogle() {
@@ -531,6 +839,7 @@ public final class TTSGate {
                 new Thread(new Runnable() { public void run() {
                     String code = f.waitCode(300);
                     if (code == null) {
+                        glog("google: no code (" + f.error + ")");
                         if (!"cancelled".equals(f.error) || flow == f) setStatus(googleMsg(f.error), true);
                         return;
                     }
@@ -540,24 +849,29 @@ public final class TTSGate {
                         startActivity(back);
                     } catch (Throwable ignore) { }
                     setStatus("Checking your access...", false);
-                    Res r = googleFinish(code, f, dev);
-                    if (r.code == OK) {
-                        saveSession(getApplicationContext(), r.uid, dev, r.refresh);
-                        passed = true;
-                        runOnUiThread(new Runnable() { public void run() { finish(); } });
-                    } else {
-                        setStatus(r.msg, true);
-                    }
+                    result(googleFinish(code, f, dev));
                 } }).start();
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u)));
+                glog("google: opening the browser");
+                Intent v = new Intent(Intent.ACTION_VIEW, Uri.parse(u));
+                v.addCategory(Intent.CATEGORY_BROWSABLE);
+                try {
+                    startActivity(v);
+                } catch (android.content.ActivityNotFoundException nf) {
+                    // no default browser chosen / disabled: let the player pick one
+                    startActivity(Intent.createChooser(new Intent(Intent.ACTION_VIEW, Uri.parse(u)), "Sign in with Google"));
+                }
             } catch (Throwable t) {
+                glog("google open: " + t);
                 setStatus("Could not open the browser for Google sign-in.", true);
             }
         }
 
         String googleMsg(String e) {
             if ("timeout".equals(e)) return "Google sign-in timed out. Try again.";
-            if ("access_denied".equals(e) || "cancelled".equals(e)) return "Google sign-in was cancelled.";
+            if ("cancelled".equals(e)) return "Google sign-in was cancelled.";
+            if ("access_denied".equals(e)) return "Google refused this sign-in (access_denied). Try again, or use email - "
+                + "if it keeps happening tell the developer (Google consent screen).";
+            if ("server".equals(e)) return "Google sign-in could not wait for the answer. Try again.";
             return "Google sign-in failed.";
         }
 
@@ -567,14 +881,7 @@ public final class TTSGate {
             if (em.length() < 3 || pw.length() < 6) { setStatus("Enter your email and a password (6+ characters).", true); return; }
             setStatus(signup ? "Creating account..." : "Signing in...", false);
             new Thread(new Runnable() { public void run() {
-                Res r = login(em, pw, signup, dev);
-                if (r.code == OK) {
-                    saveSession(getApplicationContext(), r.uid, dev, r.refresh);
-                    passed = true;
-                    runOnUiThread(new Runnable() { public void run() { finish(); } });   // the game behind resumes
-                } else {
-                    setStatus(r.msg, true);
-                }
+                result(login(em, pw, signup, dev));          // OK: the game behind resumes / the launcher reopens
             } }).start();
         }
     }
@@ -625,6 +932,15 @@ public final class TTSGate {
         byte[] buf = new byte[4096]; int n;
         while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
         return bo.toString("UTF-8");
+    }
+
+    static String shortErr(String body) {
+        try {
+            JSONObject j = new JSONObject(body);
+            Object e = j.opt("error");
+            if (e instanceof JSONObject) return ((JSONObject) e).optString("message", "");
+            return String.valueOf(e == null ? "" : e) + (j.has("error_description") ? ": " + j.optString("error_description") : "");
+        } catch (Throwable t) { return ""; }
     }
 
     static Res authErr(String body) {

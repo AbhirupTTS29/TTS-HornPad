@@ -73,6 +73,11 @@ final class TTSOffline {
         } catch (Throwable t) {
             log("prompt: " + t);
         }
+        try {
+            pinDataDir();
+        } catch (Throwable t) {
+            log("dataDir: " + t);
+        }
         // offline 2 (3 Dec): no download at all - the data files are copied out of the APK straight into
         // TrainzResources, so the launcher finds them and never shows its download screen
         installer = new Thread(new Runnable() {
@@ -150,6 +155,43 @@ final class TTSOffline {
     static volatile boolean installedNow;      // files were copied in this process (first start / repair)
     static volatile String installError;
     static volatile long instDone, instTotal;
+
+    /**
+     * dec3: the game activity (trainz.keks) writes NVApkPreferences on every start: dataDir =
+     * /sdcard/Android/data/<pkg>/files.  On a fresh install the launcher runs BEFORE that and picks the internal
+     * folder on its "first run" - the data then landed in one folder and the game looked in the other (the old
+     * "downloads twice, black screen in between").  The same preferences are now written at process start, before
+     * the launcher, so there is one data folder from the very first start; a stray copy we made in the internal
+     * folder before is removed.
+     */
+    static void pinDataDir() {
+        android.content.SharedPreferences p = app.getSharedPreferences("NVApkPreferences", 0);
+        String want = "/sdcard/Android/data/" + app.getPackageName() + "/files";
+        try {
+            app.getExternalFilesDir(null);                  // makes sure the folder exists
+        } catch (Throwable ignored) {
+        }
+        if (!p.contains("appInstalledExternal") || !want.equals(p.getString("dataDir", ""))) {
+            p.edit().putBoolean("appDataExternal", false).putBoolean("appInstalledExternal", false)
+                    .putString("dataDir", want).commit();
+            log("data folder set to " + want + " (as the game sets it)");
+        }
+        // our own copy in the internal folder from an earlier build is not used by the game: free the space
+        try {
+            File in = new File(app.getFilesDir(), "TrainzResources");
+            if (!new File(want).getCanonicalPath().equals(new File(app.getFilesDir().getAbsolutePath()).getCanonicalPath())) {
+                long freed = 0;
+                for (String n : NAMES) {
+                    File f = new File(in, n);
+                    Long k = SIZE.get(n);
+                    if (f.isFile() && k != null && f.length() == k && f.delete()) freed += k;
+                }
+                if (freed > 0) log("removed the unused internal copy (" + (freed >> 20) + " MB)");
+            }
+        } catch (Throwable t) {
+            log("cleanup: " + t);
+        }
+    }
 
     /** the folder the launcher calls STORAGE_DATA (NvAPKFileHelper.setContext: the saved dataDir, else on a first
      *  run the app's external files folder when the app is installed on external storage, else the internal one) */

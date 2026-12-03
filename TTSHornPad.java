@@ -462,7 +462,11 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
         // offline 2: the launcher must not check its files before the data copy out of the APK is done (this runs
         // inside its super.onCreate, so a finish() here closes it before onStart / onResume ever check anything)
         try {
-            if ("com.n3vgames.android.trainz.trainzlauncher".equals(a.getClass().getName())) TTSOffline.beforeLauncher(a);
+            if ("com.n3vgames.android.trainz.trainzlauncher".equals(a.getClass().getName())) {
+                // 1) the data out of the APK first (may restart the TTS start screen), 2) dec3: the login BEFORE the
+                // game loads (a phone with a valid session goes straight on)
+                if (!TTSOffline.beforeLauncher(a)) TTSGate.beforeLauncher(a);
+            }
         } catch (Throwable t) {
             log("offline data wait: " + t);
         }
