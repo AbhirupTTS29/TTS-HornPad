@@ -1171,8 +1171,12 @@ public final class TTSSms {
             }
             for (int ev : evs)
                 if (cold && (ev == 23 || ev == 1023 || ev == 45)) setCold(false);
-            for (int ev : evs)
+            for (int ev : evs) {
+                // TTS base (dec3c): a cold loco (pantograph down) has no compressor / circuit-breaker sounds either
+                // (the WAG9 .sms starts a loop on CompressorOff 13, which played on a dead loco)
+                if (cold && (ev == 12 || ev == 13 || (ev >= 152 && ev <= 158))) continue;
                 for (Source s : sources) s.handleEvent(ev);
+            }
             for (Source s : sources) s.update(this);
             if (!isTrack && !isCoach)
                 for (int ev : evs)
