@@ -458,7 +458,15 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
     @Override public int delete(Uri u, String s, String[] a) { return 0; }
     @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
 
-    @Override public void onActivityCreated(Activity a, Bundle b) { }
+    @Override public void onActivityCreated(Activity a, Bundle b) {
+        // offline 2: the launcher must not check its files before the data copy out of the APK is done (this runs
+        // inside its super.onCreate, so a finish() here closes it before onStart / onResume ever check anything)
+        try {
+            if ("com.n3vgames.android.trainz.trainzlauncher".equals(a.getClass().getName())) TTSOffline.beforeLauncher(a);
+        } catch (Throwable t) {
+            log("offline data wait: " + t);
+        }
+    }
     @Override public void onActivityStarted(Activity a) { }
     @Override public void onActivityStopped(Activity a) { }
     @Override public void onActivitySaveInstanceState(Activity a, Bundle b) { }

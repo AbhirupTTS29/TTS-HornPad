@@ -68,6 +68,19 @@ final class TTSOffline {
         } catch (Throwable t) {
             log("redirects: " + t);
         }
+        try {
+            skipSizePrompt();
+        } catch (Throwable t) {
+            log("prompt: " + t);
+        }
+        // offline 2 (3 Dec): no download at all - the data files are copied out of the APK straight into
+        // TrainzResources, so the launcher finds them and never shows its download screen
+        installer = new Thread(new Runnable() {
+            public void run() {
+                installData();
+            }
+        }, "tts-offline-install");
+        installer.start();
         Thread th = new Thread(new Runnable() {
             public void run() {
                 serveLoop();
@@ -130,6 +143,175 @@ final class TTSOffline {
                 log("old redirect " + f + " (" + s.trim() + ") removed=" + ok);
             }
         }
+    }
+
+    // ------------------------------------------------------------------ offline 2: install the data files
+    static volatile Thread installer;
+    static volatile boolean installedNow;      // files were copied in this process (first start / repair)
+    static volatile String installError;
+    static volatile long instDone, instTotal;
+
+    /** the folder the launcher calls STORAGE_DATA (NvAPKFileHelper.setContext: the saved dataDir, else on a first
+     *  run the app's external files folder when the app is installed on external storage, else the internal one) */
+    static File storageData() {
+        try {
+            android.content.SharedPreferences p = app.getSharedPreferences("NVApkPreferences", 0);
+            String d = p.getString("dataDir", null);
+            if (d != null && d.startsWith("/")) return new File(d);
+        } catch (Throwable ignored) {
+        }
+        boolean extInstall = (app.getApplicationInfo().flags & 0x40000) != 0;   // FLAG_EXTERNAL_STORAGE
+        boolean mounted = "mounted".equals(android.os.Environment.getExternalStorageState());
+        if (extInstall && mounted) {
+            File e = app.getExternalFilesDir(null);
+            if (e != null) return e;
+        }
+        return app.getFilesDir();
+    }
+
+    /** the launcher's own check: the file is there and its archive version can be read */
+    static boolean fileOk(File f) {
+        if (!f.isFile() || f.length() < 1024) return false;
+        try {
+            Class<?> c = Class.forName("com.n3vgames.android.N3vJetArchive");
+            Object ja = c.getConstructor(File.class).newInstance(f);
+            Object v = c.getMethod("readFileVersion").invoke(ja);
+            return !(v instanceof Integer) || ((Integer) v) >= 0;
+        } catch (Throwable t) {
+            return true;                               // cannot ask - the file exists, the launcher decides
+        }
+    }
+
+    static void installData() {
+        long t0 = System.currentTimeMillis();
+        try {
+            File res = new File(storageData(), "TrainzResources");
+            List<String> need = new ArrayList<>();
+            long bytes = 0;
+            for (String n : NAMES) {
+                if (!fileOk(new File(res, n))) {
+                    need.add(n);
+                    Long k = SIZE.get(n);
+                    bytes += k != null ? k : 0;
+                }
+            }
+            if (need.isEmpty()) {
+                log("data files: all " + NAMES.size() + " in " + res);
+                return;
+            }
+            res.mkdirs();
+            long free = res.getUsableSpace();
+            log("installing " + need.size() + " data file(s), " + (bytes >> 20) + " MB, into " + res + " (free "
+                    + (free >> 20) + " MB)");
+            if (free > 0 && free < bytes + (40L << 20)) {
+                installError = "not enough free space (" + (bytes >> 20) + " MB needed)";
+                log(installError);
+                return;
+            }
+            instTotal = bytes;
+            byte[] b = new byte[1 << 20];
+            for (String n : need) {
+                File dst = new File(res, n);
+                File tmp = new File(res, n + ".ttstmp");
+                File par = dst.getParentFile();
+                if (par != null) par.mkdirs();
+                InputStream in = null;
+                AssetFileDescriptor fd = null;
+                try {
+                    try {
+                        fd = app.getAssets().openFd(DIR + n);
+                        in = fd.createInputStream();
+                    } catch (Exception e) {
+                        in = app.getAssets().open(DIR + n, AssetManager.ACCESS_STREAMING);
+                    }
+                    OutputStream o = new java.io.BufferedOutputStream(new FileOutputStream(tmp), 1 << 20);
+                    int r;
+                    long one = 0;
+                    while ((r = in.read(b)) > 0) {
+                        o.write(b, 0, r);
+                        one += r;
+                        instDone += r;
+                    }
+                    o.close();
+                    Long want = SIZE.get(n);
+                    if (want != null && one != want) throw new java.io.IOException("short copy " + one + "/" + want);
+                    if (dst.exists()) dst.delete();
+                    if (!tmp.renameTo(dst)) throw new java.io.IOException("rename failed");
+                    installedNow = true;
+                    log("installed " + n + " (" + one + " bytes)");
+                } finally {
+                    try {
+                        if (in != null) in.close();
+                    } catch (Exception ignored) {
+                    }
+                    try {
+                        if (fd != null) fd.close();
+                    } catch (Exception ignored) {
+                    }
+                    if (tmp.exists()) tmp.delete();
+                }
+            }
+            log("data installed in " + (System.currentTimeMillis() - t0) + " ms");
+        } catch (Throwable t) {
+            installError = String.valueOf(t);
+            log("install: " + t);
+        }
+    }
+
+    /** the launcher's "needs to download N MB" question is skipped (it is a local copy, not a download) */
+    static void skipSizePrompt() throws Exception {
+        int vc = app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionCode;
+        android.content.SharedPreferences p = app.getSharedPreferences("N3VDownloadActivityPreferences", 0);
+        if (p.getInt("UserOKVersion", 0) != vc) p.edit().putInt("UserOKVersion", vc).commit();
+    }
+
+    /**
+     * Called from TTSHornPad when the launcher (trainzlauncher) is created, before its onResume checks the files:
+     * waits for the copy (it began when the app process started, during the TTS start screen).  When files were
+     * copied now, the TTS start screen is run once more so the TTS effects are put into the fresh files before the
+     * game opens - the launcher itself is closed and opened again by that screen.  -> true = launcher was closed
+     */
+    static boolean beforeLauncher(android.app.Activity a) {
+        Thread th = installer;
+        if (th != null && th.isAlive()) {
+            try {
+                th.join(400);                              // the check alone (files already there) is quick
+            } catch (InterruptedException ignored) {
+            }
+        }
+        if (th != null && th.isAlive()) {
+            log("launcher waits for the data copy ...");
+            try {
+                android.widget.Toast.makeText(a, "Installing game data (first start) ...",
+                        android.widget.Toast.LENGTH_LONG).show();
+            } catch (Throwable ignored) {
+            }
+            try {
+                th.join(120000);
+            } catch (InterruptedException ignored) {
+            }
+        }
+        if (installError != null) {
+            try {
+                android.widget.Toast.makeText(a, "Game data: " + installError, android.widget.Toast.LENGTH_LONG).show();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (installedNow) {
+            installedNow = false;
+            try {
+                android.content.Intent i = new android.content.Intent();
+                i.setClassName(a.getPackageName(), "com.n3vgames.android.TTSPrepActivity");
+                i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                a.startActivity(i);
+                a.finish();
+                log("data ready - the TTS start screen runs again (effects), then the game");
+                return true;
+            } catch (Throwable t) {
+                log("restart: " + t);
+            }
+        }
+        return false;
     }
 
     static void serveLoop() {
