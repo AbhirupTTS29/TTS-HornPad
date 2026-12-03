@@ -1059,6 +1059,14 @@ public final class TTSSms {
                     evT = evH;
                 }
             }
+            // TTS base (dec3): a cold loco (pantograph down, no power) has no throttle / traction / dynamic-brake
+            // sounds either - it may still roll (traction does not need the pantograph), only its wheels are heard
+            if (cold) {
+                thr = 0f;
+                f = 0f;
+                vars.v1 = 0f;
+                vars.v3 = 0f;
+            }
             // a loco whose force numbers cannot be read (still 0 with the throttle open): the throttle stands in
             if (thr > 0.05f && f < 0.002f) fZero += dt;
             else fZero = 0;
