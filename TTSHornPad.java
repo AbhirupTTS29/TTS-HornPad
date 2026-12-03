@@ -80,6 +80,12 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
         } catch (Throwable t) {
             log("onCreate: " + t);
         }
+        // TTS base (offline): the game's data files are served from inside the APK (no Trainz Land)
+        try {
+            TTSOffline.start(app);
+        } catch (Throwable t) {
+            log("offline data: " + t);
+        }
         installAddons(app);
         Markers.start(app);
         return true;
