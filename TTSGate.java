@@ -72,6 +72,7 @@ public final class TTSGate {
     static boolean PATCH_VIA_POST = false;      // host test: the JDK's HttpURLConnection has no PATCH
 
     static String fbKey = "", fbPid = "", gId = "", gSecret = "";   // from assets/tts_gate.cfg
+    static boolean deviceMode = false;          // dec4: no-login edition - silent device check, no login screen
     static volatile boolean passed = false;     // the gate has been cleared in this process
     static volatile boolean rechecked = false;
     static volatile boolean showing = false;
@@ -83,6 +84,7 @@ public final class TTSGate {
         Context app = game.getApplicationContext();
         logCtx = app;
         loadConfig(app);
+        if (deviceMode) return deviceCheck(game);
         if (offlineOk(app)) {
             passed = true;
             recheckAsync(game);
@@ -104,6 +106,7 @@ public final class TTSGate {
             Context app = launcher.getApplicationContext();
             logCtx = app;
             loadConfig(app);
+            if (deviceMode) { deviceSync(app, null); return false; }   // no login screen; the game's check decides
             if (offlineOk(app)) {
                 passed = true;
                 recheckAsync(launcher);
@@ -143,6 +146,8 @@ public final class TTSGate {
             if (b != null) fbPid = b.trim();
             if (c2 != null) gId = c2.trim();
             if (d != null) gSecret = d.trim();
+            String e = r.readLine();                                  // dec4: "mode=device" = no-login edition
+            deviceMode = e != null && e.trim().equals("mode=device");
         } catch (Throwable t) {
             // missing config -> the gate cannot verify anybody -> it stays shut (fail closed)
         }
@@ -507,6 +512,140 @@ public final class TTSGate {
                 }
             } catch (Throwable ignore) { }
         } }).start();
+    }
+
+    // ---------------------------------------------------------------- dec4: no-login edition (device check)
+    // No account and no login screen.  On the first start the phone registers itself (Firebase anonymous sign-in)
+    // in Firestore game_devices/<device id> with status "pending"; the owner sees every phone there and sets
+    // status "blocked" (stops it) or "approved".  Anything but "blocked" plays.  The last answer is kept signed on
+    // the phone; without any answer for 7 days the game asks for internet once.  Log lines only in TTSGate.log.
+    static final long DEV_GRACE = 7L * 86400;
+    static volatile boolean devSyncing = false;
+
+    static String[] devCache(Context c) {                   // -> {status, time} or null
+        try {
+            String s = c.getSharedPreferences("tts_gate", Context.MODE_PRIVATE).getString("dsess", "");
+            int k = s.lastIndexOf('|');
+            if (k < 0) return null;
+            String payload = s.substring(0, k);
+            if (!hmac("dev|" + payload).equals(s.substring(k + 1))) return null;
+            String[] p = payload.split("\\|");
+            if (p.length != 3 || !p[0].equals(deviceId(c))) return null;
+            return new String[] { p[1], p[2] };
+        } catch (Throwable t) { return null; }
+    }
+
+    static void devSave(Context c, String status) {
+        try {
+            String payload = deviceId(c) + "|" + status + "|" + (System.currentTimeMillis() / 1000);
+            c.getSharedPreferences("tts_gate", Context.MODE_PRIVATE).edit().putString("dsess", payload + "|" + hmac("dev|" + payload)).apply();
+        } catch (Throwable ignore) { }
+    }
+
+    static boolean deviceCheck(final Activity game) {
+        Context app = game.getApplicationContext();
+        String[] c = devCache(app);
+        long now = System.currentTimeMillis() / 1000;
+        if (c != null && "blocked".equals(c[0])) { devStop(game, false); return false; }
+        if (c == null) { devSave(app, "new"); c = devCache(app); }
+        long t = 0;
+        try { t = Long.parseLong(c[1]); } catch (Throwable ignore) { }
+        deviceSync(app, game);
+        if (c != null && now - t > DEV_GRACE && now > t) { devStop(game, true); return false; }
+        passed = true;
+        return true;
+    }
+
+    /** the blocked / offline note: a plain message, the game closes on OK */
+    static void devStop(final Activity game, final boolean offline) {
+        passed = false;
+        game.runOnUiThread(new Runnable() { public void run() {
+            try {
+                new android.app.AlertDialog.Builder(game)
+                    .setTitle("TTS Trainz Simulator")
+                    .setMessage(offline ? "Connect to the internet once to continue, then open the game again."
+                                        : "This copy of TTS Trainz Simulator cannot run on this device.")
+                    .setCancelable(false)
+                    .setPositiveButton("OK", new android.content.DialogInterface.OnClickListener() {
+                        public void onClick(android.content.DialogInterface d, int w) {
+                            try { game.finishAffinity(); } catch (Throwable ignore) { }
+                            android.os.Process.killProcess(android.os.Process.myPid());
+                        } })
+                    .show();
+            } catch (Throwable t) { android.os.Process.killProcess(android.os.Process.myPid()); }
+        } });
+    }
+
+    static void deviceSync(final Context app, final Activity game) {
+        if (devSyncing) return;
+        devSyncing = true;
+        logCtx = app;
+        new Thread(new Runnable() { public void run() {
+            try {
+                String st = deviceStatus(app);
+                if (st == null) return;                       // no answer (offline): keep the cached one
+                devSave(app, st);
+                glog("device: " + st);
+                if ("blocked".equals(st) && game != null) devStop(game, false);
+            } catch (Throwable t) {
+                glog("device: " + t);
+            } finally { devSyncing = false; }
+        } }).start();
+    }
+
+    /** -> the status from Firestore ("pending" / "approved" / "blocked" / ...), null = no answer */
+    static String deviceStatus(Context app) {
+        try {
+            if (fbKey.length() == 0 || fbPid.length() == 0) return null;
+            SharedPreferences sp = app.getSharedPreferences("tts_gate", Context.MODE_PRIVATE);
+            String rt = sp.getString("art", ""), idToken = "", uid = "";
+            if (rt != null && rt.length() > 0) {
+                try {
+                    JSONObject r = new JSONObject(httpForm(TOKEN_BASE + "/v1/token?key=" + fbKey,
+                        "grant_type=refresh_token&refresh_token=" + URLEncoder.encode(rt, "UTF-8")));
+                    idToken = r.optString("id_token", ""); uid = r.optString("user_id", "");
+                    rt = r.optString("refresh_token", rt);
+                } catch (HttpErr he) { if (he.code != 400) return null; idToken = ""; }
+            }
+            if (idToken.length() == 0) {                     // anonymous Firebase account for this phone
+                JSONObject r = new JSONObject(http("POST", AUTH_BASE + "/v1/accounts:signUp?key=" + fbKey,
+                    new JSONObject().put("returnSecureToken", true).toString(), null));
+                idToken = r.optString("idToken", ""); uid = r.optString("localId", ""); rt = r.optString("refreshToken", "");
+                if (idToken.length() == 0) return null;
+            }
+            sp.edit().putString("art", rt).apply();
+            String dev = deviceId(app);
+            String url = FS_BASE + "/v1/projects/" + fbPid + "/databases/(default)/documents/game_devices/" + dev;
+            String model = (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL).trim();
+            if (model.length() > 60) model = model.substring(0, 60);
+            long now = System.currentTimeMillis() / 1000;
+            JSONObject doc;
+            try {
+                doc = new JSONObject(http("GET", url, null, idToken));
+            } catch (HttpErr he) {
+                if (he.code != 404) return null;
+                JSONObject f = new JSONObject().put("status", strVal("pending")).put("model", strVal(model))
+                    .put("uid", strVal(uid)).put("app", strVal("nologin")).put("at", intVal(now)).put("seen", intVal(now));
+                http("PATCH", url + "?currentDocument.exists=false&updateMask.fieldPaths=status&updateMask.fieldPaths=model"
+                    + "&updateMask.fieldPaths=uid&updateMask.fieldPaths=app&updateMask.fieldPaths=at&updateMask.fieldPaths=seen",
+                    new JSONObject().put("fields", f).toString(), idToken);
+                glog("device registered");
+                return "pending";
+            }
+            String status = fsStr(doc.optJSONObject("fields"), "status");
+            try {                                            // last seen (lets the owner see that the phone is in use)
+                JSONObject f = new JSONObject().put("seen", intVal(now)).put("uid", strVal(uid)).put("model", strVal(model));
+                http("PATCH", url + "?updateMask.fieldPaths=seen&updateMask.fieldPaths=uid&updateMask.fieldPaths=model",
+                    new JSONObject().put("fields", f).toString(), idToken);
+            } catch (Throwable ignore) { }
+            return status.length() == 0 ? "pending" : status;
+        } catch (HttpErr he) {
+            glog("device http " + he.code);
+            return null;
+        } catch (Throwable t) {
+            glog("device: " + t);
+            return null;
+        }
     }
 
     // ---------------------------------------------------------------- login screen
