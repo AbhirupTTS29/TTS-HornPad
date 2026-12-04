@@ -523,9 +523,11 @@ public final class TTSGate {
         boolean passShown = false;
 
         // dec3 look: dark card, gold accent (the game's colours)
-        static final int BG_TOP = 0xFF101A2A, BG_BOT = 0xFF05080D, CARD = 0xFF121B28, CARD_LINE = 0xFF26354A,
-            FIELD = 0xFF0A1019, FIELD_LINE = 0xFF2B3B52, GOLD = 0xFFFFC94A, TEXT = 0xFFE8EDF3, MUTED = 0xFF8C98A8,
-            FAINT = 0xFF5A6676;
+        // TTS premium login (4 Dec 2026): navy glass card over the loading picture, saffron accent
+        static final int BG_TOP = 0xFF101A2A, BG_BOT = 0xFF05080D, CARD = 0xDC0B1322, CARD_LINE = 0x33FFFFFF,
+            FIELD = 0xC0060A12, FIELD_LINE = 0x40FFFFFF, GOLD = 0xFFFF9933, TEXT = 0xFFF1F4F8, MUTED = 0xFF9AA6B8,
+            FAINT = 0xFF6E7A8C;
+        android.animation.ValueAnimator kenBurns;
 
         int dp(float v) { return (int) (v * density + 0.5f); }
 
@@ -639,9 +641,21 @@ public final class TTSGate {
                 left.addView(badge, new LinearLayout.LayoutParams(dp(52), dp(30)));
             }
 
-            TextView title = text("TTS Trainz Simulator", GOLD, 22f, true);
+            TextView title = text("TTS Trainz Simulator", TEXT, 22f, true);
             title.setGravity(Gravity.CENTER);
+            try { title.setLetterSpacing(0.02f); } catch (Throwable t) { }
             left.addView(title, lp(WRAP, WRAP, dp(10)));
+            LinearLayout tri = new LinearLayout(this);
+            tri.setOrientation(LinearLayout.HORIZONTAL);
+            int[] tc = { 0xFFFF9933, 0xFFF4F4F0, 0xFF1FA34A };
+            for (int i = 0; i < 3; i++) {
+                View seg = new View(this);
+                bg(seg, round(tc[i], 0, dp(2), 0));
+                LinearLayout.LayoutParams sl2 = new LinearLayout.LayoutParams(dp(34), dp(3));
+                sl2.leftMargin = dp(2); sl2.rightMargin = dp(2);
+                tri.addView(seg, sl2);
+            }
+            left.addView(tri, lp(WRAP, WRAP, dp(8)));
             TextView sub = text("Sign in to start the game", MUTED, 13.5f, false);
             sub.setGravity(Gravity.CENTER);
             left.addView(sub, lp(WRAP, WRAP, dp(2)));
@@ -703,9 +717,15 @@ public final class TTSGate {
             } });
             right.addView(box(pass, eye), lp(MATCH, WRAP, dp(10)));
 
-            loginBtn = button("Login", GOLD, 0, 0xFF1A1200);
+            loginBtn = button("Login", GOLD, 0, 0xFF1A1006);
+            try {
+                android.graphics.drawable.GradientDrawable lg = new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[] { 0xFFFFB061, 0xFFE8791A });
+                lg.setCornerRadius(dp(12));
+                bg(loginBtn, lg);
+            } catch (Throwable t) { }
             right.addView(loginBtn, lp(MATCH, dp(48), dp(14)));
-            signupBtn = button("Create account", 0x00000000, 0xFF3A4C66, TEXT);
+            signupBtn = button("Create account", 0x22FFFFFF, 0x55FFFFFF, TEXT);
             right.addView(signupBtn, lp(MATCH, dp(46), dp(10)));
 
             status = text("", MUTED, 13f, false);
@@ -720,7 +740,7 @@ public final class TTSGate {
             card.setGravity(Gravity.CENTER_VERTICAL);
             int cp = dp(wide ? 18 : 22);
             card.setPadding(cp, cp, cp, cp);
-            bg(card, round(CARD, CARD_LINE, dp(18), dp(1)));
+            bg(card, round(CARD, CARD_LINE, dp(22), dp(1)));
             if (wide) {
                 card.addView(left, new LinearLayout.LayoutParams(0, WRAP, 1f));
                 View sep = new View(this); sep.setBackgroundColor(CARD_LINE);
@@ -742,11 +762,62 @@ public final class TTSGate {
             outer.addView(card, new LinearLayout.LayoutParams(cw, WRAP));
 
             ScrollView sv = new ScrollView(this);
-            bg(sv, new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[] { BG_TOP, BG_BOT }));
             sv.setFillViewport(true);
             sv.addView(outer);
-            setContentView(sv);
+            android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+            bg(root, new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[] { BG_TOP, BG_BOT }));
+            android.widget.ImageView pic = null;
+            try {
+                int bid = getResources().getIdentifier("bg_main", "drawable", getPackageName());
+                if (bid != 0) {
+                    pic = new android.widget.ImageView(this);
+                    pic.setImageResource(bid);
+                    pic.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                    root.addView(pic, new android.widget.FrameLayout.LayoutParams(MATCH, MATCH));
+                }
+            } catch (Throwable t) { pic = null; }
+            View shade = new View(this);
+            bg(shade, new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[] { 0x99040810, 0x66040810, 0xD0040810 }));
+            root.addView(shade, new android.widget.FrameLayout.LayoutParams(MATCH, MATCH));
+            root.addView(sv, new android.widget.FrameLayout.LayoutParams(MATCH, MATCH));
+            setContentView(root);
+            // slow cinematic zoom on the picture (Ken Burns), back and forth
+            if (pic != null) {
+                final View pv = pic;
+                try {
+                    kenBurns = android.animation.ValueAnimator.ofFloat(0f, 1f);
+                    kenBurns.setDuration(16000);
+                    kenBurns.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+                    kenBurns.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+                    kenBurns.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+                    kenBurns.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
+                        public void onAnimationUpdate(android.animation.ValueAnimator va) {
+                            float f = (Float) va.getAnimatedValue();
+                            float sc = 1.04f + 0.08f * f;
+                            pv.setScaleX(sc);
+                            pv.setScaleY(sc);
+                            pv.setTranslationX(-pv.getWidth() * 0.025f * f);
+                        }
+                    });
+                    kenBurns.start();
+                } catch (Throwable t) { }
+            }
+            // the card comes up softly, the logo pops after it
+            try {
+                card.setAlpha(0f);
+                card.setTranslationY(dp(28));
+                card.animate().alpha(1f).translationY(0f).setDuration(650).setStartDelay(120)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.8f)).start();
+                if (logo != null) {
+                    logo.setScaleX(0.6f);
+                    logo.setScaleY(0.6f);
+                    logo.setAlpha(0f);
+                    logo.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(700).setStartDelay(450)
+                        .setInterpolator(new android.view.animation.OvershootInterpolator(1.6f)).start();
+                }
+            } catch (Throwable t) { }
 
             loginBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { go(false); } });
             signupBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { go(true); } });
@@ -762,7 +833,13 @@ public final class TTSGate {
 
         @Override public void onBackPressed() { finishAffinity(); }   // no way past the gate
 
-        @Override protected void onDestroy() { alive = false; if (flow != null) flow.cancel(); showing = false; super.onDestroy(); }
+        @Override protected void onDestroy() {
+            alive = false;
+            if (flow != null) flow.cancel();
+            showing = false;
+            try { if (kenBurns != null) kenBurns.cancel(); } catch (Throwable t) { }
+            super.onDestroy();
+        }
 
         @Override protected void onNewIntent(Intent i) {
             super.onNewIntent(i);

@@ -3176,9 +3176,81 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
         }
 
         void box(Canvas c, float l, float tp, float w, float h, int color) {
+            p.setShader(null);
             p.setStyle(Paint.Style.FILL);
             p.setColor(color);
             c.drawRect(l, tp, l + w, tp + h, p);
+        }
+
+        // ---- TTS premium look (4 Dec 2026)
+        static final int SAFFRON = 0xFFFF9933, INDIA_GREEN = 0xFF1FA34A, ON_GREEN = 0xFF2FD27C, LABEL = 0xFF8C9BB5;
+        static final android.graphics.Typeface TF_REG = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL);
+        static final android.graphics.Typeface TF_MED = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL);
+        static final android.graphics.Typeface TF_NUM = android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD);
+
+        void rbox(Canvas c, float l, float tp, float w, float h, float rad, int color) {
+            p.setShader(null);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(color);
+            r.set(l, tp, l + w, tp + h);
+            c.drawRoundRect(r, rad, rad, p);
+        }
+
+        void rline(Canvas c, float l, float tp, float w, float h, float rad, int color) {
+            p.setShader(null);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1f, 1f * sc));
+            p.setColor(color);
+            r.set(l + 0.5f * sc, tp + 0.5f * sc, l + w - 0.5f * sc, tp + h - 0.5f * sc);
+            c.drawRoundRect(r, rad, rad, p);
+            p.setStyle(Paint.Style.FILL);
+        }
+
+        /** dark glass panel: vertical gradient, hairline edge */
+        void panel(Canvas c, float l, float tp, float w, float h) {
+            float rad = 14 * sc;
+            p.setStyle(Paint.Style.FILL);
+            p.setShader(new android.graphics.LinearGradient(0, tp, 0, tp + h, 0xF2101A2E, 0xF2060A13, android.graphics.Shader.TileMode.CLAMP));
+            r.set(l, tp, l + w, tp + h);
+            c.drawRoundRect(r, rad, rad, p);
+            p.setShader(null);
+            rline(c, l, tp, w, h, rad, 0x26FFFFFF);
+        }
+
+        /** header strip of a panel: title area + the tricolour line under it */
+        void header(Canvas c, float l, float tp, float w, float h, int tint) {
+            float rad = 14 * sc;
+            p.setStyle(Paint.Style.FILL);
+            p.setShader(new android.graphics.LinearGradient(0, tp, 0, tp + h, tint, 0x00000000 | (tint & 0x00FFFFFF) | 0xC0000000, android.graphics.Shader.TileMode.CLAMP));
+            r.set(l, tp, l + w, tp + h);
+            c.drawRoundRect(r, rad, rad, p);
+            p.setShader(null);
+            tricolour(c, l + 12 * sc, tp + h - 3 * sc, w - 24 * sc, 2 * sc);
+        }
+
+        void tricolour(Canvas c, float l, float tp, float w, float h) {
+            float t = w / 3f;
+            rbox(c, l, tp, t, h, h / 2, SAFFRON);
+            rbox(c, l + t, tp, t, h, h / 2, 0xFFF4F4F0);
+            rbox(c, l + 2 * t, tp, t, h, h / 2, INDIA_GREEN);
+        }
+
+        void card(Canvas c, float l, float tp, float w, float h) {
+            rbox(c, l, tp, w, h, 10 * sc, 0xB81A2440);
+            rline(c, l, tp, w, h, 10 * sc, 0x18FFFFFF);
+        }
+
+        /** chevron for fold buttons: up = open */
+        void chevron(Canvas c, float cx, float cy, float s, boolean up, int color) {
+            p.setShader(null);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(2.2f * sc);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setColor(color);
+            float d = up ? -1 : 1;
+            c.drawLine(cx - s, cy - d * s / 2, cx, cy + d * s / 2, p);
+            c.drawLine(cx, cy + d * s / 2, cx + s, cy - d * s / 2, p);
+            p.setStyle(Paint.Style.FILL);
         }
 
         void text(Canvas c, String s, float x, float tp, float size, int color, boolean bold, float maxW) {
@@ -3186,7 +3258,8 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             p.setStyle(Paint.Style.FILL);
             p.setColor(color);
             p.setTextSize(size);
-            p.setFakeBoldText(bold);
+            p.setFakeBoldText(false);
+            p.setTypeface(bold ? TF_MED : TF_REG);
             p.setTextAlign(Paint.Align.LEFT);
             if (maxW > 0 && p.measureText(s) > maxW) {
                 while (s.length() > 1 && p.measureText(s + ".") > maxW) s = s.substring(0, s.length() - 1);
@@ -3199,7 +3272,8 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             p.setStyle(Paint.Style.FILL);
             p.setColor(color);
             p.setTextSize(size);
-            p.setFakeBoldText(bold);
+            p.setFakeBoldText(false);
+            p.setTypeface(bold ? TF_MED : TF_REG);
             p.setTextAlign(Paint.Align.CENTER);
             c.drawText(s, l + w / 2f, tp + h / 2f + size * 0.34f, p);
             p.setTextAlign(Paint.Align.LEFT);
@@ -3244,18 +3318,19 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             float ob = obstacleBottom(side == 1 ? W - 1.10f * ppi - 4 * sc : bl, side == 1 ? W : bl + 1.10f * ppi, Hh * 0.5f);
             if (ob > bt - 2 * sc) bt = ob + 4 * sc;
             if (clean) {
-                box(c, bl, bt, bw, bh, 0x700A1424);
-                textC(c, "UI", bl, bt, bw, bh, bfs, 0xFFC8D4E4, false);
+                rbox(c, bl, bt, bw, bh, bh / 2, 0x900A1424);
+                rline(c, bl, bt, bw, bh, bh / 2, 0x30FFFFFF);
+                textC(c, "UI", bl, bt, bw, bh, bfs, 0xFFE6ECF5, true);
                 hit(bl, bt, bl + bw, bt + bh, 20);
                 return;
             }
             float b1 = bw * 0.52f;
-            box(c, bl, bt, b1 - 2 * sc, bh, h.hideAll ? 0xEC4A2A06 : 0xEC12284A);
-            box(c, bl, bt, 3 * sc, bh, 0xFFFF8A1E);
-            textC(c, h.hideAll ? "TTS show" : "TTS hide", bl, bt, b1 - 2 * sc, bh, bfs, 0xFFFFB733, false);
+            rbox(c, bl, bt, bw, bh, bh / 2, 0xE60A1222);
+            rline(c, bl, bt, bw, bh, bh / 2, 0x30FFFFFF);
+            rbox(c, bl + 3 * sc, bt + 3 * sc, b1 - 5 * sc, bh - 6 * sc, (bh - 6 * sc) / 2, h.hideAll ? 0xFF5A3208 : 0xFF1E2C48);
+            textC(c, h.hideAll ? "TTS show" : "TTS hide", bl, bt, b1 - 2 * sc, bh, bfs, SAFFRON, true);
             hit(bl, bt, bl + b1 - 2 * sc, bt + bh, 5);
-            box(c, bl + b1, bt, bw - b1, bh, 0xEC24406E);
-            textC(c, "Clean view", bl + b1, bt, bw - b1, bh, bfs, 0xFFFFFFFF, false);
+            textC(c, "Clean view", bl + b1, bt, bw - b1, bh, bfs, 0xFFE6ECF5, true);
             hit(bl + b1, bt, bl + bw, bt + bh, 20);
             if (h.hideAll) return;
 
@@ -3275,27 +3350,27 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             float L = side == 1 ? W - panelW - 4 * sc : 4 * sc;
             int tst = Hud.num(f[12], 0);
             if (tst != 0 || h.over != 0) postInvalidateDelayed(400);     // the title flashes
-            int cTitle = 0xF412284A;
-            if (tst == 1 || h.over != 0) cTitle = flash ? 0xF4C80000 : 0xF4640000;
+            int cTitle = 0xF0162440;
+            if (tst == 1 || h.over != 0) cTitle = flash ? 0xF4C81E1E : 0xF4641010;
             else if (tst == 2) cTitle = flash ? 0xF4C88000 : 0xF4644000;
-            if (h.monOn) box(c, L, top, panelW, panelH, 0xE60A1424);
-            box(c, L, top, panelW, hh, cTitle);
-            box(c, L, top, 4 * sc, hh, 0xFFFF8A1E);
-            box(c, L, top + hh - 2 * sc, panelW, 2 * sc, 0xFFFF8A1E);
+            if (h.monOn) panel(c, L, top, panelW, panelH);
+            else panel(c, L, top, panelW, hh);
+            header(c, L, top, panelW, hh, cTitle);
             float foldW = 0.22f * ppi;
             String title = f[11];
             if (h.compact && tst == 0 && h.over == 0 && title.equals("TRACK MONITOR")) title = "MONITOR  mini";
-            text(c, title, L + 12 * sc, top + 4 * sc, fs, 0xFFFFFFFF, true, panelW - foldW - 22 * sc);
+            text(c, title, L + 14 * sc, top + 3 * sc, fs, 0xFFFFFFFF, true, panelW - foldW - 22 * sc);
             hit(L, top, L + panelW - foldW - 8 * sc, top + hh, 2);
-            box(c, L + panelW - foldW - 5 * sc, top + 4 * sc, foldW, hh - 10 * sc, 0xFF24406E);
-            textC(c, h.monOn ? "-" : "+", L + panelW - foldW - 5 * sc, top + 4 * sc, foldW, hh - 10 * sc, fs, 0xFFFFFFFF, true);
+            float fbx = L + panelW - foldW - 6 * sc, fby = top + 4 * sc, fbh = hh - 11 * sc;
+            rbox(c, fbx, fby, foldW, fbh, fbh / 2, 0x33FFFFFF);
+            chevron(c, fbx + foldW / 2, fby + fbh / 2, fbh * 0.22f, h.monOn, 0xFFFFFFFF);
             hit(L + panelW - foldW - 8 * sc, top, L + panelW, top + hh, 1);
             if (!h.monOn) return;
 
             float spd = h.spdDm / 10f;
             int limK = h.limK;
             float lim = limK > 0 ? limK / 3.6f : 0f;
-            int cWhite = 0xFFFFFFFF, cLabel = 0xFF93A7C2, cGreen = 0xFF38E07B, cWarn = 0xFFFFB020, cBad = 0xFFFF4A4A, cCard = 0xEB16243E;
+            int cWhite = 0xFFFFFFFF, cLabel = LABEL, cGreen = ON_GREEN, cWarn = 0xFFFFB020, cBad = 0xFFFF4A4A, cCard = 0xB81A2440;
             int spdCol = cWhite, barCol = cGreen, railCol = 0xFF5C7AA8;
             if (lim > 0) {
                 if (h.over != 0) spdCol = barCol = railCol = cBad;
@@ -3319,43 +3394,56 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
 
             // speed card
             float fsBig = fs * 2, bigH = fsBig + 6 * sc, spH = bigH + 12 * sc + rowH;
-            box(c, L + pad, y, cw, spH, cCard);
-            text(c, spdK + "", L + pad + 8 * sc, y + 1 * sc, fsBig, spdCol, true, cw / 2);
-            p.setTextSize(fsBig);
-            p.setFakeBoldText(true);
+            card(c, L + pad, y, cw, spH);
+            p.setTypeface(TF_NUM);
+            p.setFakeBoldText(false);
+            p.setTextSize(fsBig * 1.12f);
+            p.setColor(spdCol);
+            p.setTextAlign(Paint.Align.LEFT);
+            c.drawText(spdK + "", L + pad + 10 * sc, y + 1 * sc + fsBig * 0.98f, p);
             float sw = p.measureText(spdK + "");
             text(c, "km/h", L + pad + 14 * sc + sw, y + bigH - rowH, fsSmall, cLabel, false, 0);
             float bs = bigH - 4 * sc, bx = L + pad + cw - bs - 9 * sc;
-            box(c, bx - 3 * sc, y + 2 * sc, bs + 6 * sc, bs + 6 * sc, 0xFFD32F2F);
-            box(c, bx, y + 5 * sc, bs, bs, 0xFFF5F5F0);
+            p.setShader(null);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFFD32F2F);
+            c.drawCircle(bx + bs / 2, y + 5 * sc + bs / 2, bs / 2 + 3 * sc, p);
+            p.setColor(0xFFF7F7F2);
+            c.drawCircle(bx + bs / 2, y + 5 * sc + bs / 2, bs / 2 - 2 * sc, p);
             textC(c, limK > 0 ? limK + "" : "--", bx, y + 5 * sc, bs, bs, fs + 2 * sc, 0xFF111111, true);
             float barY = y + bigH + 5 * sc, barW = cw - 16 * sc;
             float scaleMax = lim > 0 ? lim * 1.25f : 44.4f;
             if (scaleMax < 8f) scaleMax = 8f;
             float fillW = Math.min(barW, spd / scaleMax * barW);
-            box(c, L + pad + 8 * sc, barY, barW, 6 * sc, 0xFF2A3A58);
-            if (fillW > 0) box(c, L + pad + 8 * sc, barY, fillW, 6 * sc, barCol);
-            if (lim > 0) box(c, L + pad + 8 * sc + lim / scaleMax * barW - 1 * sc, barY - 3 * sc, 3 * sc, 12 * sc, cWhite);
+            rbox(c, L + pad + 8 * sc, barY, barW, 6 * sc, 3 * sc, 0xFF263450);
+            if (fillW > 0) {
+                p.setStyle(Paint.Style.FILL);
+                p.setShader(new android.graphics.LinearGradient(L + pad + 8 * sc, 0, L + pad + 8 * sc + barW, 0, 0xFF1C8C55, barCol, android.graphics.Shader.TileMode.CLAMP));
+                r.set(L + pad + 8 * sc, barY, L + pad + 8 * sc + Math.max(6 * sc, fillW), barY + 6 * sc);
+                c.drawRoundRect(r, 3 * sc, 3 * sc, p);
+                p.setShader(null);
+            }
+            if (lim > 0) rbox(c, L + pad + 8 * sc + lim / scaleMax * barW - 1.5f * sc, barY - 4 * sc, 3 * sc, 14 * sc, 1.5f * sc, cWhite);
             text(c, "Projected  " + h.projK + " km/h", L + pad + 8 * sc, barY + 8 * sc, fsSmall, cLabel, false, cw - 16 * sc);
             y += spH + 5 * sc;
 
             // next card: next change / braking warning, next three signals, MAIN / LOOP
             float nH = rowH * 2 + 8 * sc, badgeW = 0.34f * ppi;
-            box(c, L + pad, y, cw, nH, cCard);
+            card(c, L + pad, y, cw, nH);
             text(c, f[14], L + pad + 8 * sc, y + 3 * sc, fsSmall, col(f[15], cWhite), false, cw - 14 * sc);
             signalStrip(c, h, L + pad + 8 * sc, y + 4 * sc + rowH, cw - badgeW - 22 * sc, rowH, fsSmall);
             String line = f[16];
             if (line.length() > 0) {
                 int lc = line.equals("STOP") ? cBad : (line.equals("LOOP") ? cWarn : cGreen);
                 float bx2 = L + pad + cw - badgeW - 7 * sc;
-                box(c, bx2, y + 6 * sc + rowH, badgeW, rowH - 4 * sc, lc);
+                rbox(c, bx2, y + 6 * sc + rowH, badgeW, rowH - 4 * sc, (rowH - 4 * sc) / 2, lc);
                 textC(c, line, bx2, y + 6 * sc + rowH, badgeW, rowH - 4 * sc, fsSmall, 0xFF0A1424, true);
             }
             y += nH + 5 * sc;
 
             // gradient card
             float gcH = rowH * 3 + 8 * sc;
-            box(c, L + pad, y, cw, gcH, cCard);
+            card(c, L + pad, y, cw, gcH);
             text(c, f[17], L + pad + 8 * sc, y + 3 * sc, fsSmall, col(f[18], cWhite), false, cw - 14 * sc);
             float pfW = (cw - 16 * sc) * 0.64f, pfH = rowH * 2 - 2 * sc;
             profile(c, h, L + pad + 8 * sc, y + 3 * sc + rowH, pfW, pfH);
@@ -3366,7 +3454,7 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             // info card: station, trip (tap = reset), mode (tap = PHYS) [, rail line when the script sends one]
             boolean railRow = f[23].length() > 0;
             float icH = rowH * (railRow ? 4 : 3) + 8 * sc;
-            box(c, L + pad, y, cw, icH, cCard);
+            card(c, L + pad, y, cw, icH);
             text(c, f[20], L + pad + 8 * sc, y + 3 * sc, fsSmall, 0xFF7FD3FF, false, cw - 14 * sc);
             text(c, f[21], L + pad + 8 * sc, y + 3 * sc + rowH, fsSmall, cLabel, false, cw - 14 * sc);
             hit(L + pad, y + 3 * sc + rowH, L + pad + cw, y + 3 * sc + rowH * 2, 21);
@@ -3399,14 +3487,20 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
                 float d = objDist(h, o);
                 float qd = (int) (d / 25f + 0.5f) * 25f;
                 float sx = x + shown * slotW, sy = y + 3 * sc;
-                box(c, sx, sy - 1 * sc, dot + 2 * sc, dot + 2 * sc, 0xFF000000);
                 int lvl = o[5];
+                float rr2 = dot / 2;
+                p.setShader(null);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0xFF05070C);
+                r.set(sx, sy - 1 * sc, sx + dot + 2 * sc, sy + dot + 1 * sc);
+                c.drawRoundRect(r, rr2, rr2, p);
                 if (lvl == 2) {
-                    float half = dot / 2 - 1 * sc;
-                    box(c, sx + 1 * sc, sy, dot, half, 0xFFFFBE1E);
-                    box(c, sx + 1 * sc, sy + dot - half, dot, half, 0xFFFFBE1E);
+                    p.setColor(0xFFFFBE1E);
+                    c.drawCircle(sx + 1 * sc + rr2, sy + dot * 0.27f, dot * 0.22f, p);
+                    c.drawCircle(sx + 1 * sc + rr2, sy + dot * 0.73f, dot * 0.22f, p);
                 } else {
-                    box(c, sx + 1 * sc, sy, dot, dot, lvl == 0 ? 0xFFFF2A1E : (lvl == 3 ? 0xFF28EB78 : 0xFFFFBE1E));
+                    p.setColor(lvl == 0 ? 0xFFFF2A1E : (lvl == 3 ? 0xFF28EB78 : 0xFFFFBE1E));
+                    c.drawCircle(sx + 1 * sc + rr2, sy + rr2, rr2 - 1.5f * sc, p);
                 }
                 text(c, dist(qd), sx + dot + 5 * sc, y, fsSmall, 0xFFFFFFFF, false, slotW - dot - 6 * sc);
                 shown++;
@@ -3448,8 +3542,8 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
         }
 
         void signalHead(Canvas c, float x, float y, float w, float hgt, int level) {
-            box(c, x, y, w, hgt, 0xFFF0F0EA);
-            box(c, x + 2 * sc, y + 2 * sc, w - 4 * sc, hgt - 4 * sc, 0xFF0A0A0C);
+            rbox(c, x, y, w, hgt, w * 0.3f, 0xFFE8E8E2);
+            rbox(c, x + 2 * sc, y + 2 * sc, w - 4 * sc, hgt - 4 * sc, w * 0.25f, 0xFF0A0A0C);
             float step = (hgt - 8 * sc) / 4;
             float lamp = Math.max(3 * sc, Math.min(w - 8 * sc, step - 2 * sc));
             float lx = x + (w - lamp) / 2;
@@ -3486,7 +3580,7 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
                 box(c, rail1X - 6 * sc, my, rail2X - rail1X + 14 * sc, 1 * sc, 0xFF2A3A56);
             }
             float trainX = rail1X - 4 * sc, trainW = rail2X - rail1X + 10 * sc;
-            box(c, trainX, trainY, trainW, trainH, 0xFFFF8A1E);
+            rbox(c, trainX, trainY, trainW, trainH, 3 * sc, SAFFRON);
             float capY = h.rev != 0 ? trainY + trainH - 2 * sc - trainH / 4 : trainY + 2 * sc;
             box(c, trainX + 2 * sc, capY, trainW - 4 * sc, trainH / 4, cWhite);
             float lastAhead = trainY, lastBehind = trainY + trainH;
@@ -3540,19 +3634,20 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
 
         // r162: CONTROL PANEL (was LIGHTS): grouped rows, marker colour per end (white / red)
         void section(Canvas c, String title, float L, float y, float panelW, float fsSmall) {
-            text(c, title, L + 10 * sc, y, fsSmall, 0xFFFFB733, true, panelW - 20 * sc);
-            box(c, L + 10 * sc, y + fsSmall * 1.25f, panelW - 20 * sc, 1.5f * sc, 0x55FFB733);
+            rbox(c, L + 10 * sc, y + fsSmall * 0.18f, 3 * sc, fsSmall * 0.8f, 1.5f * sc, SAFFRON);
+            text(c, title, L + 18 * sc, y, fsSmall * 0.92f, 0xFFB9C6DA, true, panelW - 28 * sc);
         }
 
         void toggleRow(Canvas c, String label, boolean on, int cmd, float L, float y, float panelW, float rh, float fs,
                        float rightRoom) {
-            box(c, L + 6 * sc, y, panelW - 12 * sc, rh, on ? 0xF0143C28 : 0xF0162440);
-            box(c, L + 6 * sc, y, 4 * sc, rh, on ? 0xFF38E07B : 0xFF3A4A66);
+            rbox(c, L + 6 * sc, y + 1 * sc, panelW - 12 * sc, rh - 2 * sc, 9 * sc, on ? 0xC0123A2A : 0xB81A2440);
+            rline(c, L + 6 * sc, y + 1 * sc, panelW - 12 * sc, rh - 2 * sc, 9 * sc, on ? 0x402FD27C : 0x14FFFFFF);
             text(c, label, L + 16 * sc, y + (rh - fs) / 2, fs * 0.92f, on ? 0xFFFFFFFF : 0xFFB8C4D6, false,
                     panelW - rightRoom - 30 * sc);
-            float sw = rh * 1.15f, sh = rh * 0.52f, sx = L + panelW - sw - 12 * sc, sy = y + (rh - sh) / 2;
+            float sw = rh * 1.15f, sh = rh * 0.52f, sx = L + panelW - sw - 14 * sc, sy = y + (rh - sh) / 2;
+            p.setShader(null);
             p.setStyle(Paint.Style.FILL);
-            p.setColor(on ? 0xFF38E07B : 0xFF46546E);
+            p.setColor(on ? ON_GREEN : 0xFF3A4660);
             r.set(sx, sy, sx + sw, sy + sh);
             c.drawRoundRect(r, sh / 2, sh / 2, p);
             p.setColor(0xFFFFFFFF);
@@ -3647,8 +3742,8 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             for (int i = 0; i < 3; i++) {
                 float x = L + lw + 6 * sc + i * w;
                 boolean on = sel == i;
-                box(c, x + 1 * sc, y, w - 2 * sc, rh, on ? (i == 0 ? 0xF03A2A1A : i == 1 ? 0xF0143C28 : 0xF0401818) : 0xF0162440);
-                if (on) box(c, x + 1 * sc, y, w - 2 * sc, 3 * sc, col[i]);
+                rbox(c, x + 2 * sc, y + 1 * sc, w - 4 * sc, rh - 2 * sc, 9 * sc, on ? (i == 0 ? 0xE03A2A1A : i == 1 ? 0xE0123A2A : 0xE0401818) : 0xB81A2440);
+                if (on) rline(c, x + 2 * sc, y + 1 * sc, w - 4 * sc, rh - 2 * sc, 9 * sc, col[i]);
                 textC(c, nm[i], x, y, w, rh, fsSmall * 0.9f, on ? 0xFFFFFFFF : 0xFF8A97AD, true);
                 hit(x, y, x + w, y + rh, cmd0 + i);
             }
@@ -3662,8 +3757,8 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             for (int i = 0; i < 2; i++) {
                 float x = L + lw + 6 * sc + i * w;
                 boolean sel = (i == 1) == on;
-                box(c, x + 1 * sc, y, w - 2 * sc, rh, sel ? (i == 0 ? 0xF03A2A1A : 0xF0143C28) : 0xF0162440);
-                if (sel) box(c, x + 1 * sc, y, w - 2 * sc, 3 * sc, i == 0 ? 0xFFB0B8C8 : 0xFF38E07B);
+                rbox(c, x + 2 * sc, y + 1 * sc, w - 4 * sc, rh - 2 * sc, 9 * sc, sel ? (i == 0 ? 0xE03A2A1A : 0xE0123A2A) : 0xB81A2440);
+                if (sel) rline(c, x + 2 * sc, y + 1 * sc, w - 4 * sc, rh - 2 * sc, 9 * sc, i == 0 ? 0xFFB0B8C8 : ON_GREEN);
                 textC(c, i == 0 ? "OFF" : "ON", x, y, w, rh, fsSmall * 0.9f, sel ? 0xFFFFFFFF : 0xFF8A97AD, true);
                 hit(x, y, x + w, y + rh, i == 0 ? cmdOff : cmdOn);
             }
@@ -3675,8 +3770,8 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             for (int i = 0; i < 3; i++) {
                 float x = L + 6 * sc + i * w;
                 boolean on = sel == i;
-                box(c, x + 1 * sc, y, w - 2 * sc, rh, on ? (i == 0 ? 0xF03A2A1A : 0xF0143C28) : 0xF0162440);
-                if (on) box(c, x + 1 * sc, y, w - 2 * sc, 3 * sc, i == 0 ? 0xFFB0B8C8 : 0xFF38E07B);
+                rbox(c, x + 2 * sc, y + 1 * sc, w - 4 * sc, rh - 2 * sc, 9 * sc, on ? (i == 0 ? 0xE03A2A1A : 0xE0123A2A) : 0xB81A2440);
+                if (on) rline(c, x + 2 * sc, y + 1 * sc, w - 4 * sc, rh - 2 * sc, 9 * sc, i == 0 ? 0xFFB0B8C8 : ON_GREEN);
                 textC(c, nm[i], x, y, w, rh, fsSmall, on ? 0xFFFFFFFF : 0xFF8A97AD, true);
                 hit(x, y, x + w, y + rh, 36 + i);
             }
@@ -3693,8 +3788,8 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             }
             for (int i = 0; i < ds.length; i++) {
                 int d = h.sw(i);
-                box(c, L + 6 * sc, y, panelW - 12 * sc, rh, 0xF0162440);
-                box(c, L + 6 * sc, y, 4 * sc, rh, 0xFFFF8A1E);
+                rbox(c, L + 6 * sc, y + 1 * sc, panelW - 12 * sc, rh - 2 * sc, 9 * sc, 0xB81A2440);
+                rbox(c, L + 10 * sc, y + rh * 0.3f, 3 * sc, rh * 0.4f, 1.5f * sc, SAFFRON);
                 String dist = ds[i] < 1000 ? ds[i] + " m" : (ds[i] / 100) / 10f + " km";
                 text(c, (i + 1) + ".  " + dist, L + 16 * sc, y + (rh - fs) / 2, fs * 0.92f, 0xFFFFFFFF, false, panelW * 0.45f);
                 float cw = rh * 2.9f, ch = rh * 0.64f;
@@ -3803,31 +3898,32 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             // r127: beside the TTS screenshot / record knobs instead of on top of them
             float orr = obstacleRight(L, L + panelW, top, top + panelH, side == 0);
             if (orr >= 0) L = side == 0 ? orr - panelW - 6 * sc : orr + 6 * sc;
-            if (h.lightsOn) {
-                p.setStyle(Paint.Style.FILL);
-                p.setColor(0xEA0A1424);
-                r.set(L, top, L + panelW, top + panelH);
-                c.drawRoundRect(r, 10 * sc, 10 * sc, p);
-            }
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(0xF412284A);
-            r.set(L, top, L + panelW, top + rowH + 6 * sc);
-            c.drawRoundRect(r, 10 * sc, 10 * sc, p);
-            box(c, L, top + 4 * sc, 4 * sc, rowH - 2 * sc, 0xFFFF8A1E);
-            text(c, "CONTROL PANEL", L + 12 * sc, top + 4 * sc, fs, 0xFFFFB733, true, panelW - 0.4f * ppi);
-            text(c, h.lightsOn ? "[-]" : "[+]", L + panelW - 0.32f * ppi, top + 4 * sc, fs, 0xFFFFB733, true, 0);
+            float hdrH = rowH + 8 * sc;
+            panel(c, L, top, panelW, h.lightsOn ? panelH : hdrH);
+            header(c, L, top, panelW, hdrH, 0xF0162440);
+            text(c, "CONTROL PANEL", L + 14 * sc, top + 4 * sc, fs, 0xFFFFFFFF, true, panelW - 0.4f * ppi);
+            float cfw = 0.22f * ppi, cfh = hdrH - 12 * sc, cfx = L + panelW - cfw - 6 * sc, cfy = top + 4 * sc;
+            rbox(c, cfx, cfy, cfw, cfh, cfh / 2, 0x33FFFFFF);
+            chevron(c, cfx + cfw / 2, cfy + cfh / 2, cfh * 0.22f, h.lightsOn, 0xFFFFFFFF);
             hit(L, top, L + panelW, top + rowH + 6 * sc, 6);
             if (!h.lightsOn) return;
             float y = top + rowH + 12 * sc;
             // r166: page tabs LIGHTS | LOCO
             float tw = (panelW - 12 * sc) / 4f, th = rh * 0.85f;
             String[] tabs = {"LIGHTS", "LOCO", "POINTS", "OTHERS"};
+            rbox(c, L + 6 * sc, y, panelW - 12 * sc, th, th / 2, 0xFF0A101C);
+            rline(c, L + 6 * sc, y, panelW - 12 * sc, th, th / 2, 0x1EFFFFFF);
             for (int t = 0; t < 4; t++) {
                 boolean sel = h.cpPage == t;
                 float tx = L + 6 * sc + t * tw;
-                box(c, tx + 1 * sc, y, tw - 2 * sc, th, sel ? 0xF024406E : 0xF0101C30);
-                if (sel) box(c, tx + 1 * sc, y + th - 3 * sc, tw - 2 * sc, 3 * sc, 0xFFFF8A1E);
-                textC(c, tabs[t], tx, y, tw, th, Math.min(fsSmall, tw / 4.6f), sel ? 0xFFFFB733 : 0xFF8A97AD, true);
+                if (sel) {
+                    p.setStyle(Paint.Style.FILL);
+                    p.setShader(new android.graphics.LinearGradient(0, y, 0, y + th, 0xFFFFAA4D, 0xFFF0801A, android.graphics.Shader.TileMode.CLAMP));
+                    r.set(tx + 3 * sc, y + 3 * sc, tx + tw - 3 * sc, y + th - 3 * sc);
+                    c.drawRoundRect(r, (th - 6 * sc) / 2, (th - 6 * sc) / 2, p);
+                    p.setShader(null);
+                }
+                textC(c, tabs[t], tx, y, tw, th, Math.min(fsSmall, tw / 4.6f), sel ? 0xFF1A1006 : 0xFF8A97AD, true);
                 hit(tx, y, tx + tw, y + th, 50 + t);
             }
             y += th + 8 * sc;
@@ -5031,11 +5127,13 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             float R = c - 2;
             if (R < 6) return;
             fill.setStyle(Paint.Style.FILL);
-            fill.setColor(miniTap || miniDrag ? 0xE02EA8FF : 0xC80B1322);
+            if (miniTap || miniDrag) fill.setColor(0xF0E0731A);
+            else fill.setShader(new android.graphics.RadialGradient(c, c - R * 0.4f, R * 1.4f, 0xF0202C46, 0xF0060A12, android.graphics.Shader.TileMode.CLAMP));
             cv.drawCircle(c, c, R, fill);
+            fill.setShader(null);
             fill.setStyle(Paint.Style.STROKE);
-            fill.setStrokeWidth(Math.max(2f, R * 0.07f));
-            fill.setColor(0xCC2EA8FF);
+            fill.setStrokeWidth(Math.max(2f, R * 0.06f));
+            fill.setColor(0xE6FF9933);
             cv.drawCircle(c, c, R - fill.getStrokeWidth() / 2, fill);
             fill.setStyle(Paint.Style.FILL);
             speaker(cv, c, c - R * 0.12f, R * 0.42f);
@@ -5050,12 +5148,26 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             if (R < 10) return;
             // base
             fill.setStyle(Paint.Style.FILL);
-            fill.setColor(0xD80B1322);
+            fill.setShader(new android.graphics.RadialGradient(c, c - R * 0.35f, R * 1.35f, 0xF0202C46, 0xF0060A12, android.graphics.Shader.TileMode.CLAMP));
             cv.drawCircle(c, c, R, fill);
+            fill.setShader(null);
             fill.setStyle(Paint.Style.STROKE);
-            fill.setStrokeWidth(Math.max(2f, R * 0.025f));
-            fill.setColor(edit ? 0xFFFF8A1E : 0x664A6390);
+            fill.setStrokeWidth(Math.max(2f, R * 0.022f));
+            fill.setColor(edit ? 0xFFFF9933 : 0x52FFFFFF);
             cv.drawCircle(c, c, R - fill.getStrokeWidth() / 2, fill);
+            fill.setStrokeWidth(Math.max(1f, R * 0.012f));
+            fill.setColor(0x1EFFFFFF);
+            cv.drawCircle(c, c, R * 0.74f, fill);
+            if (dir != 0 && !edit) {
+                // the side held: a saffron arc on the rim
+                fill.setStrokeWidth(Math.max(3f, R * 0.075f));
+                fill.setStrokeCap(Paint.Cap.ROUND);
+                fill.setColor(0xFFFF9933);
+                float rr = R - Math.max(3f, R * 0.075f) / 2 - R * 0.02f;
+                android.graphics.RectF ra = new android.graphics.RectF(c - rr, c - rr, c + rr, c + rr);
+                float mid = dir == 1 ? 270 : dir == 2 ? 0 : dir == 3 ? 90 : 180;
+                cv.drawArc(ra, mid - 32, 64, false, fill);
+            }
             fill.setStyle(Paint.Style.FILL);
             // sides: dot + name (settings: + / OK / - / HIDE)
             float edge = R * 0.16f;
@@ -5073,8 +5185,13 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
                     else if (k == 2) bx = c + off;
                     else if (k == 3) by = c + off;
                     else bx = c - off;
-                    fill.setColor(hot ? 0xFFFF8A1E : 0x88FF8A1E);
+                    fill.setColor(hot ? 0xFFFF9933 : 0x66FF9933);
                     cv.drawCircle(bx, by, R * 0.26f, fill);
+                    fill.setStyle(Paint.Style.STROKE);
+                    fill.setStrokeWidth(Math.max(1.5f, R * 0.012f));
+                    fill.setColor(0x80FFFFFF);
+                    cv.drawCircle(bx, by, R * 0.26f, fill);
+                    fill.setStyle(Paint.Style.FILL);
                     text.setColor(0xFFFFFFFF);
                     text.setTextSize(Math.max(9f, R * (k == 1 || k == 3 ? 0.26f : 0.13f)));
                     cv.drawText(EDIT_LABEL[k], bx, by + text.getTextSize() * 0.36f, text);
@@ -5083,10 +5200,10 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
                 text.setTextSize(Math.max(9f, R * 0.115f));
                 boolean ok = preset == 2 && TTSSms.active() ? true : mixer.has(k);
                 boolean on = (k == dir);
-                int col = on ? 0xFF2EA8FF : (ok ? 0xFF8FA2C4 : 0xFF4A5468);
+                int col = on ? 0xFFFF9933 : (ok ? 0xFFB7C3D8 : 0xFF4A5468);
                 fill.setColor(col);
                 cv.drawCircle(px, py, dr, fill);
-                text.setColor(on ? 0xFFFFFFFF : (ok ? 0xC8A9B8D2 : 0x80707A90));
+                text.setColor(on ? 0xFFFFFFFF : (ok ? 0xD0C4CEDD : 0x80707A90));
                 float tx = px, ty = py;
                 float gap = dr + text.getTextSize() * 0.95f;
                 if (k == 1) ty = py + gap + text.getTextSize() * 0.35f;
@@ -5106,12 +5223,19 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             // knob
             float rk = R * 0.27f;
             float x = c + kx, y = c + ky;
-            fill.setColor(0x33000000);
-            cv.drawCircle(x, y + rk * 0.08f, rk * 1.04f, fill);
-            fill.setColor(edit ? 0xFFFF8A1E : (dir != 0 ? 0xFF2EA8FF : 0xFF2C3D5E));
+            fill.setColor(0x55000000);
+            cv.drawCircle(x, y + rk * 0.12f, rk * 1.08f, fill);
+            int k0 = edit || dir != 0 ? 0xFFFFB061 : 0xFF46587E, k1 = edit || dir != 0 ? 0xFFE0731A : 0xFF141C2E;
+            fill.setShader(new android.graphics.LinearGradient(0, y - rk, 0, y + rk, k0, k1, android.graphics.Shader.TileMode.CLAMP));
             cv.drawCircle(x, y, rk, fill);
-            fill.setColor(0x26FFFFFF);
-            cv.drawCircle(x, y - rk * 0.25f, rk * 0.62f, fill);
+            fill.setShader(null);
+            fill.setStyle(Paint.Style.STROKE);
+            fill.setStrokeWidth(Math.max(1.5f, rk * 0.06f));
+            fill.setColor(0x60FFFFFF);
+            cv.drawCircle(x, y, rk - fill.getStrokeWidth() / 2, fill);
+            fill.setStyle(Paint.Style.FILL);
+            fill.setColor(0x1AFFFFFF);
+            cv.drawCircle(x, y - rk * 0.3f, rk * 0.6f, fill);
             if (edit) {
                 text.setColor(0xFFFFFFFF);
                 text.setTextSize(Math.max(9f, rk * 0.40f));
@@ -5130,11 +5254,11 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             float gx = g, gy = g, r = g * 0.82f;
             boolean two = preset == 2;
             fill.setStyle(Paint.Style.FILL);
-            fill.setColor(badgeTap ? 0xFF2EA8FF : (two ? 0xFF1E88E5 : 0xD80B1322));
+            fill.setColor(badgeTap ? 0xFFFF9933 : (two ? 0xFF1FA34A : 0xE60B1322));
             cv.drawCircle(gx, gy, r, fill);
             fill.setStyle(Paint.Style.STROKE);
-            fill.setStrokeWidth(Math.max(1.5f, r * 0.10f));
-            fill.setColor(0xCC2EA8FF);
+            fill.setStrokeWidth(Math.max(1.5f, r * 0.08f));
+            fill.setColor(0x99FFFFFF);
             cv.drawCircle(gx, gy, r * 0.97f, fill);
             fill.setStyle(Paint.Style.FILL);
             text.setColor(0xFFFFFFFF);
@@ -5148,11 +5272,11 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             float g = w * 0.11f;
             float gx = w - g, gy = g, r = g * 0.82f;
             fill.setStyle(Paint.Style.FILL);
-            fill.setColor(edit || gearTap ? 0xFFFF8A1E : 0xD80B1322);
+            fill.setColor(edit || gearTap ? 0xFFFF9933 : 0xE60B1322);
             cv.drawCircle(gx, gy, r, fill);
             fill.setStyle(Paint.Style.STROKE);
-            fill.setStrokeWidth(Math.max(1.5f, r * 0.10f));
-            fill.setColor(edit ? 0xFFFFFFFF : 0xCCFF8A1E);
+            fill.setStrokeWidth(Math.max(1.5f, r * 0.08f));
+            fill.setColor(edit ? 0xFFFFFFFF : 0x99FFFFFF);
             cv.drawCircle(gx, gy, r * 0.97f, fill);
             fill.setColor(0xFFFFFFFF);
             fill.setStrokeWidth(Math.max(2f, r * 0.20f));
