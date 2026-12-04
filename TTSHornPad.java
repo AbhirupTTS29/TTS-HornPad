@@ -3233,7 +3233,20 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             rbox(c, l, tp, t, h, h / 2, SAFFRON);
             rbox(c, l + t, tp, t, h, h / 2, 0xFFF4F4F0);
             rbox(c, l + 2 * t, tp, t, h, h / 2, INDIA_GREEN);
+            // premium 2: a soft light runs along the line
+            float run = (System.currentTimeMillis() % 2600L) / 2600f;
+            float gx = l - w * 0.2f + run * w * 1.4f, gw = w * 0.18f;
+            p.setStyle(Paint.Style.FILL);
+            p.setShader(new android.graphics.LinearGradient(gx - gw, 0, gx + gw, 0, new int[] { 0x00FFFFFF, 0xCCFFFFFF, 0x00FFFFFF },
+                null, android.graphics.Shader.TileMode.CLAMP));
+            r.set(Math.max(l, gx - gw), tp - h * 0.6f, Math.min(l + w, gx + gw), tp + h * 1.6f);
+            if (r.right > r.left) c.drawRoundRect(r, h, h, p);
+            p.setShader(null);
+            animWanted = true;
         }
+
+        boolean animWanted;
+        float barL, barT, barR, barB, monL, monT, monR, monB;
 
         void card(Canvas c, float l, float tp, float w, float h) {
             rbox(c, l, tp, w, h, 10 * sc, 0xB81A2440);
@@ -3332,10 +3345,13 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             hit(bl, bt, bl + b1 - 2 * sc, bt + bh, 5);
             textC(c, "Clean view", bl + b1, bt, bw - b1, bh, bfs, 0xFFE6ECF5, true);
             hit(bl + b1, bt, bl + bw, bt + bh, 20);
+            barL = bl; barT = bt; barR = bl + bw; barB = bt + bh;
             if (h.hideAll) return;
 
+            animWanted = false;
             drawMonitor(c, h, f, side, ppi, bt, bottomFree, fs, fsSmall, rowH, W, Hh);
             drawLights(c, h, side, ppi, fs, fsSmall, rowH, W, Hh);
+            if (animWanted) postInvalidateDelayed(80);
         }
 
         void drawMonitor(Canvas c, Hud h, String[] f, int side, float ppi, float topPx, float bottomFree,
@@ -3353,6 +3369,7 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             int cTitle = 0xF0162440;
             if (tst == 1 || h.over != 0) cTitle = flash ? 0xF4C81E1E : 0xF4641010;
             else if (tst == 2) cTitle = flash ? 0xF4C88000 : 0xF4644000;
+            monL = L; monT = top; monR = L + panelW; monB = top + (h.monOn ? panelH : hh);
             if (h.monOn) panel(c, L, top, panelW, panelH);
             else panel(c, L, top, panelW, hh);
             header(c, L, top, panelW, hh, cTitle);
@@ -3899,6 +3916,18 @@ public class TTSHornPad extends ContentProvider implements Application.ActivityL
             float orr = obstacleRight(L, L + panelW, top, top + panelH, side == 0);
             if (orr >= 0) L = side == 0 ? orr - panelW - 6 * sc : orr + 6 * sc;
             float hdrH = rowH + 8 * sc;
+            // premium 2: never over the TTS hide bar or the track monitor - back to its own side, below the obstacles
+            float pB = top + (h.lightsOn ? panelH : hdrH);
+            boolean hitBar = L < barR && L + panelW > barL && top < barB && pB > barT;
+            boolean hitMon = L < monR && L + panelW > monL && top < monB && pB > monT;
+            if (hitBar || hitMon || L < 0 || L + panelW > W) {
+                L = side == 0 ? W - panelW - 4 * sc : 4 * sc;
+                if (L < monR && L + panelW > monL) L = monL > W / 2 ? 4 * sc : W - panelW - 4 * sc;
+                float ob = obstacleBottom(L, L + panelW, top + hdrH);
+                if (ob > top - 4 * sc) top = ob + 6 * sc;
+                if (L < barR && L + panelW > barL && top < barB + 4 * sc) top = barB + 6 * sc;
+                if (top + panelH > Hh - 4 * sc) panelH = Math.max(hdrH, Hh - 4 * sc - top);
+            }
             panel(c, L, top, panelW, h.lightsOn ? panelH : hdrH);
             header(c, L, top, panelW, hdrH, 0xF0162440);
             text(c, "CONTROL PANEL", L + 14 * sc, top + 4 * sc, fs, 0xFFFFFFFF, true, panelW - 0.4f * ppi);
